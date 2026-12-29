@@ -1,0 +1,201 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+#include QMK_KEYBOARD_H
+#include <util/atomic.h>
+#include <avr/interrupt.h>
+#include <avr/pgmspace.h>
+#ifndef BACKLIGHT_CUSTOM
+#    error Use the classic custom Timer1 driver
+#endif
+#include "frame.h"
+#include "effects.h"
+#include "raw_hid.h"
+
+const uint16_t PROGMEM keymaps[][MATRIX_ROWS][MATRIX_COLS] = {
+    [0] = LAYOUT_all(
+        KC_ESC, KC_1, KC_2, KC_3, KC_4, KC_5, KC_6, KC_7, KC_8, KC_9, KC_0, KC_MINS, KC_EQL, KC_BSPC, KC_GRV,
+        KC_TAB, KC_Q, KC_W, KC_E, KC_R, KC_T, KC_Y, KC_U, KC_I, KC_O, KC_P, KC_LBRC, KC_RBRC, KC_BSLS,
+        KC_CAPS, KC_A, KC_S, KC_D, KC_F, KC_G, KC_H, KC_J, KC_K, KC_L, KC_SCLN, KC_QUOT, KC_DEL, KC_ENT,
+        KC_LSFT, KC_NO, KC_Z, KC_X, KC_C, KC_V, KC_B, KC_N, KC_M, KC_COMM, KC_DOT, KC_SLSH, KC_RSFT, KC_UP, KC_END,
+        KC_LCTL, KC_LGUI, KC_LALT, KC_SPC, MO(1), KC_APP, KC_LEFT, KC_DOWN, KC_RIGHT
+    ),
+    [1] = LAYOUT_all(
+        QK_BOOT, KC_F1, KC_F2, KC_F3, KC_F4, KC_F5, KC_F6, KC_F7, KC_F8, KC_F9, KC_F10, KC_F11, KC_F12, KC_F13, KC_F14,
+        KC_NO, MS_WHLU, KC_UP, MS_WHLD, KC_BSPC, KC_HOME, KC_CALC, KC_NO, KC_INS, KC_NO, KC_PSCR, KC_SCRL, KC_PAUS, KC_DEL,
+        KC_NO, KC_LEFT, KC_DOWN, KC_RIGHT, KC_DEL, KC_END, KC_PGDN, KC_NO, LIGHT_BANK, LIGHT_POWER, KC_HOME, KC_PGUP, KC_INS, KC_ENT,
+        KC_LSFT, KC_NO, LIGHT_TEMPO, KC_APP, KC_NO, LIGHT_PREV, LIGHT_NEXT, KC_VOLD, KC_VOLU, KC_MUTE, KC_END, KC_PGDN, KC_RSFT, LIGHT_UP, KC_END,
+        KC_LCTL, KC_LGUI, KC_LALT, KC_SPC, MO(1), KC_APP, KC_HOME, LIGHT_DOWN, KC_END
+    ),
+    [2] = LAYOUT_all(
+        KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS,
+        KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS,
+        KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS,
+        KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS,
+        KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS
+    ),
+    [3] = LAYOUT_all(
+        KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS,
+        KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS,
+        KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS,
+        KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS,
+        KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS
+    ),
+    [4] = LAYOUT_all(
+        KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS,
+        KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS,
+        KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS,
+        KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS,
+        KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS
+    ),
+    [5] = LAYOUT_all(
+        KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS,
+        KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS,
+        KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS,
+        KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS,
+        KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS
+    ),
+    [6] = LAYOUT_all(
+        KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS,
+        KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS,
+        KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS,
+        KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS,
+        KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS
+    ),
+    [7] = LAYOUT_all(
+        KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS,
+        KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS,
+        KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS,
+        KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS,
+        KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS
+    )
+};
+
+// ---------------------------------------------------------------------------
+// 层级状态上报（给 XD60 配置器实时显示当前层用，raw HID 32 字节报告）
+//   键盘 -> 电脑: 58 D6 01 <最高活动层> <layer_state 低 4 字节>
+//   电脑 -> 键盘: 58 D6 02 ...（查询），键盘回一帧当前状态
+// ---------------------------------------------------------------------------
+#define XD60_HID_MAGIC0 0x58
+#define XD60_HID_MAGIC1 0xD6
+
+static void xd60_send_layer_state(layer_state_t state) {
+    uint32_t s = (uint32_t)state;
+    uint8_t  buf[32] = {0};
+    buf[0] = XD60_HID_MAGIC0;
+    buf[1] = XD60_HID_MAGIC1;
+    buf[2] = 0x01;
+    buf[3] = get_highest_layer(state);
+    buf[4] = (uint8_t)(s & 0xFF);
+    buf[5] = (uint8_t)((s >> 8) & 0xFF);
+    buf[6] = (uint8_t)((s >> 16) & 0xFF);
+    buf[7] = (uint8_t)((s >> 24) & 0xFF);
+    raw_hid_send(buf, sizeof(buf));
+}
+
+layer_state_t layer_state_set_user(layer_state_t state) {
+    xd60_send_layer_state(state);
+    return state;
+}
+
+// ---------------------------------------------------------------------------
+// 按键测试 & 键位表回读（复用同一 raw HID 通道，32 字节报告）
+//   键盘 -> 电脑:
+//     58 D6 06 <off_lo> <off_hi> <total_lo> <total_hi> <24 字节键位表数据>
+//     58 D6 07 <count> <event...>    event = ((row*MATRIX_COLS+col)<<1) | (按下?1:0)
+//   电脑 -> 键盘:
+//     58 D6 05 <off_lo> <off_hi>     读取键位表（从字节偏移 off 起 24 字节；8 层共 1120 字节）
+//     58 D6 08                       取出按键事件队列（每次最多 28 个）
+//     58 D6 09                       清空按键事件队列
+//   键位事件由 matrix_scan_user 比较相邻两次矩阵扫描结果得到，与键码 / 当前层无关
+// ---------------------------------------------------------------------------
+#define XD60_KEYMAP_CHUNK 24
+#define XD60_EVQ_SIZE 32
+
+static volatile uint8_t xd60_evq[XD60_EVQ_SIZE];
+static volatile uint8_t xd60_evq_head = 0;
+static volatile uint8_t xd60_evq_tail = 0;
+static matrix_row_t     xd60_prev_rows[MATRIX_ROWS];
+
+static void xd60_queue_event(uint8_t row, uint8_t col, uint8_t pressed) {
+    uint8_t next = (uint8_t)((xd60_evq_head + 1) % XD60_EVQ_SIZE);
+    if (next == xd60_evq_tail) {
+        return;  // 队列满，丢弃
+    }
+    xd60_evq[xd60_evq_head] = (uint8_t)((((row * MATRIX_COLS) + col) << 1) | (pressed ? 1 : 0));
+    xd60_evq_head = next;
+}
+
+// QMK 每次矩阵扫描后调用：比较前后两帧，记录按下 / 松开的位置
+void matrix_scan_user(void) {
+    for (uint8_t r = 0; r < MATRIX_ROWS; r++) {
+        matrix_row_t now  = matrix_get_row(r);
+        matrix_row_t diff = now ^ xd60_prev_rows[r];
+        if (!diff) {
+            continue;
+        }
+        for (uint8_t c = 0; c < MATRIX_COLS; c++) {
+            matrix_row_t bit = (matrix_row_t)1 << c;
+            if (diff & bit) {
+                xd60_queue_event(r, c, (now & bit) ? 1 : 0);
+            }
+        }
+        xd60_prev_rows[r] = now;
+    }
+}
+
+static void xd60_send_key_events(void) {
+    uint8_t buf[32] = {0};
+    uint8_t n       = 0;
+    buf[0]          = XD60_HID_MAGIC0;
+    buf[1]          = XD60_HID_MAGIC1;
+    buf[2]          = 0x07;
+    while (xd60_evq_tail != xd60_evq_head && n < 28) {
+        buf[4 + n]     = xd60_evq[xd60_evq_tail];
+        xd60_evq_tail  = (uint8_t)((xd60_evq_tail + 1) % XD60_EVQ_SIZE);
+        n++;
+    }
+    buf[3] = n;
+    raw_hid_send(buf, sizeof(buf));
+}
+
+static void xd60_send_keymap_chunk(uint16_t off) {
+    uint8_t        buf[32] = {0};
+    uint16_t       total   = (uint16_t)sizeof(keymaps);
+    const uint8_t *src     = (const uint8_t *)keymaps;
+    buf[0]                 = XD60_HID_MAGIC0;
+    buf[1]                 = XD60_HID_MAGIC1;
+    buf[2]                 = 0x06;
+    buf[3]                 = (uint8_t)(off & 0xFF);
+    buf[4]                 = (uint8_t)((off >> 8) & 0xFF);
+    buf[5]                 = (uint8_t)(total & 0xFF);
+    buf[6]                 = (uint8_t)((total >> 8) & 0xFF);
+    for (uint8_t i = 0; i < XD60_KEYMAP_CHUNK; i++) {
+        uint16_t p = (uint16_t)(off + i);
+        buf[7 + i] = (p < total) ? pgm_read_byte(src + p) : 0;
+    }
+    raw_hid_send(buf, sizeof(buf));
+}
+
+void raw_hid_receive(uint8_t *data, uint8_t length) {
+    if (length < 3 || data[0] != XD60_HID_MAGIC0 || data[1] != XD60_HID_MAGIC1) {
+        return;
+    }
+    switch (data[2]) {
+        case 0x02:
+            xd60_send_layer_state(layer_state);
+            break;
+        case 0x05:
+            if (length >= 5) {
+                xd60_send_keymap_chunk((uint16_t)(data[3] | ((uint16_t)data[4] << 8)));
+            }
+            break;
+        case 0x08:
+            xd60_send_key_events();
+            break;
+        case 0x09:
+            xd60_evq_head = 0;
+            xd60_evq_tail = 0;
+            break;
+        default:
+            break;
+    }
+}

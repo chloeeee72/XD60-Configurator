@@ -1,0 +1,2971 @@
+# -*- coding: utf-8 -*-
+"""XD60 键盘配置器
+
+轻量级 QMK 键位 / 配列编辑器：
+  - 可视化点击键盘改键（直接按下新功能键即可捕获，或从列表选择）
+  - 多配列预设（分裂退格 / ISO 新增键 / 分裂左 Shift / 61 键 ANSI 等）
+  - 8 层键位（基础层、Fn 层、第 3–8 层），支持 MO/TG/TO/OSL/DF 切层键
+  - 运行时直接生成固件（替换 base.hex 中的键位表），并调用 dfu-programmer 烧录
+"""
+
+import os
+import re
+import sys
+import json
+import struct
+import subprocess
+import threading
+import time
+import queue
+import tempfile
+import ctypes
+import ctypes.wintypes as wt
+
+def _pick_data_dir(base_dir):
+    """程序配置 / 快照保存目录：优先 exe 同目录，不可写（如装在 Program Files）时退回 %APPDATA%\\XD60-Configurator"""
+    candidates = [base_dir]
+    appdata = os.environ.get('APPDATA')
+    if appdata:
+        candidates.append(os.path.join(appdata, 'XD60-Configurator'))
+    for d in candidates:
+        try:
+            os.makedirs(d, exist_ok=True)
+            probe = os.path.join(d, '.write_test_%d' % os.getpid())
+            with open(probe, 'w', encoding='ascii') as f:
+                f.write('x')
+            os.remove(probe)
+            return d
+        except Exception:
+            continue
+    return base_dir
+
+
+if getattr(sys, 'frozen', False):
+    # PyInstaller 打包后的单文件 exe：资源在临时解包目录 _MEIPASS，配置保存在 exe 旁边
+    APP_DIR = os.path.dirname(os.path.abspath(sys.executable))
+    BUNDLE_DIR = getattr(sys, '_MEIPASS', APP_DIR)
+    DATA_DIR = _pick_data_dir(APP_DIR)
+else:
+    APP_DIR = os.path.dirname(os.path.abspath(__file__))
+    BUNDLE_DIR = APP_DIR
+    DATA_DIR = APP_DIR
+
+BASE_HEX = os.path.join(BUNDLE_DIR, 'base.hex')
+CONFIG_PATH = os.path.join(DATA_DIR, 'config.json')
+TOOLS_DIR = os.path.join(BUNDLE_DIR, 'tools')
+DFU_PROG = os.path.join(TOOLS_DIR, 'dfu-programmer.exe')
+ICON_PATH = os.path.join(BUNDLE_DIR, 'icon.ico')
+UI_STATE_PATH = os.path.join(DATA_DIR, 'ui_state.json')       # 窗口位置大小、上次所在层
+FLASH_SNAPSHOT_PATH = os.path.join(DATA_DIR, 'last_flash.json')  # 上次成功烧录的键位快照
+
+KEYMAP_OFFSET = 0xAC      # keymaps 符号在 base.hex 中的地址（由编译产物 avr-nm 得到）
+LAYERS = 8
+ROWS, COLS = 5, 14
+MATRIX_SIZE = ROWS * COLS
+FLASH_SIZE = 0x7000
+
+# ---------------------------------------------------------------- 主题配色（跟随系统浅色 / 深色）
+LIGHT = {
+    'BG': '#EEF2F7', 'CARD': '#FFFFFF', 'BORDER': '#DCE3EC', 'TEXT': '#0F172A', 'TEXT2': '#334155',
+    'MUTED': '#64748B', 'ACCENT': '#2563EB', 'ACCENT_HOVER': '#1D4ED8', 'GREEN': '#16A34A',
+    'AMBER': '#D97706', 'DANGER': '#DC2626', 'BTN_BG': '#E2E8F0', 'BTN_HOVER': '#CBD5E1', 'BTN_FG': '#334155',
+    'INPUT_BG': '#F8FAFC', 'CAP_BG': '#EFF6FF', 'CAP_BORDER': '#93C5FD', 'CAP_FG': '#1D4ED8',
+    'CAP_ACTIVE_BG': '#DBEAFE', 'CAP_ACTIVE_FG': '#1E40AF', 'PURPLE_BORDER': '#C4B5FD',
+    'LAYER_BTN_BG': '#EDE9FE', 'LAYER_BTN_HOVER': '#DDD6FE', 'LAYER_BTN_FG': '#5B21B6',
+    'LAYER_BTN_ACTIVE_FG': '#4C1D95', 'LIST_SELECT_BG': '#DBEAFE',
+    'DANGER_BG': '#FEF2F2', 'DANGER_BORDER': '#FCA5A5', 'DANGER_FG': '#7F1D1D',
+    'WARN_BG': '#FFFBEB', 'WARN_BORDER': '#FCD34D', 'WARN_FG': '#78350F', 'KEY_HOVER_BORDER': '#93C5FD',
+    'KEY_SELECTED_BG': '#EFF6FF', 'DISABLED_FG': '#BFDBFE', 'LEGEND_FG': '#94A3B8', 'DEV_OFF': '#94A3B8',
+    'TAB_OFF_BG': '#E2E8F0', 'TAB_OFF_FG': '#334155', 'TAB_OFF_HOVER': '#CBD5E1',
+}
+DARK = {
+    'BG': '#0F172A', 'CARD': '#1E293B', 'BORDER': '#334155', 'TEXT': '#F1F5F9', 'TEXT2': '#CBD5E1',
+    'MUTED': '#94A3B8', 'ACCENT': '#3B82F6', 'ACCENT_HOVER': '#2563EB', 'GREEN': '#4ADE80',
+    'AMBER': '#FBBF24', 'DANGER': '#F87171', 'BTN_BG': '#334155', 'BTN_HOVER': '#475569', 'BTN_FG': '#E2E8F0',
+    'INPUT_BG': '#0F172A', 'CAP_BG': '#172554', 'CAP_BORDER': '#3B82F6', 'CAP_FG': '#93C5FD',
+    'CAP_ACTIVE_BG': '#1E3A8A', 'CAP_ACTIVE_FG': '#BFDBFE', 'PURPLE_BORDER': '#7C3AED',
+    'LAYER_BTN_BG': '#312E81', 'LAYER_BTN_HOVER': '#3730A3', 'LAYER_BTN_FG': '#C4B5FD',
+    'LAYER_BTN_ACTIVE_FG': '#DDD6FE', 'LIST_SELECT_BG': '#1E3A8A',
+    'DANGER_BG': '#3B1219', 'DANGER_BORDER': '#B91C1C', 'DANGER_FG': '#FECACA',
+    'WARN_BG': '#3A2A0A', 'WARN_BORDER': '#B45309', 'WARN_FG': '#FDE68A', 'KEY_HOVER_BORDER': '#60A5FA',
+    'KEY_SELECTED_BG': '#1E3A8A', 'DISABLED_FG': '#BFDBFE', 'LEGEND_FG': '#94A3B8', 'DEV_OFF': '#94A3B8',
+    'TAB_OFF_BG': '#334155', 'TAB_OFF_FG': '#E2E8F0', 'TAB_OFF_HOVER': '#475569',
+}
+THEME = 'light'
+PALETTE = dict(LIGHT)
+
+
+def apply_theme(name):
+    """切换配色：把当前主题的颜色写入同名全局变量，之后新建/重绘的界面都用新颜色"""
+    global THEME, PALETTE
+    THEME = 'dark' if name == 'dark' else 'light'
+    PALETTE = dict(DARK if THEME == 'dark' else LIGHT)
+    globals().update(PALETTE)
+
+
+def system_theme():
+    """读取 Windows 的「应用模式」：浅色 / 深色"""
+    try:
+        import winreg
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER,
+                            r'Software\Microsoft\Windows\CurrentVersion\Themes\Personalize') as k:
+            val, _ = winreg.QueryValueEx(k, 'AppsUseLightTheme')
+        return 'light' if int(val) else 'dark'
+    except Exception:
+        return 'light'
+
+
+apply_theme('light')
+
+
+def F(size, bold=False):
+    return ('Microsoft YaHei UI', size, 'bold' if bold else 'normal')
+
+
+def setup_ttk(root):
+    """让 ttk 的下拉框 / 滚动条 / 进度条跟随当前主题"""
+    from tkinter import ttk
+    style = ttk.Style(root)
+    try:
+        style.theme_use('clam')
+    except Exception:
+        pass
+    try:
+        root.option_add('*TCombobox*Listbox.background', INPUT_BG)
+        root.option_add('*TCombobox*Listbox.foreground', TEXT)
+        root.option_add('*TCombobox*Listbox.selectBackground', ACCENT)
+        root.option_add('*TCombobox*Listbox.selectForeground', '#FFFFFF')
+        root.option_add('*TCombobox*Listbox.font', F(10))
+    except Exception:
+        pass
+    style.configure('XD.TCombobox', fieldbackground=INPUT_BG, background=BTN_BG, foreground=TEXT,
+                    arrowcolor=TEXT, bordercolor=BORDER, lightcolor=BORDER, darkcolor=BORDER,
+                    selectbackground=LIST_SELECT_BG, selectforeground=TEXT, padding=3)
+    style.map('XD.TCombobox',
+              fieldbackground=[('readonly', INPUT_BG), ('disabled', BG)],
+              foreground=[('readonly', TEXT)],
+              selectbackground=[('readonly', LIST_SELECT_BG)],
+              selectforeground=[('readonly', TEXT)],
+              background=[('active', BTN_HOVER), ('pressed', BTN_HOVER)],
+              arrowcolor=[('active', ACCENT)])
+    style.configure('XD.Vertical.TScrollbar', background=BTN_HOVER, troughcolor=BG, bordercolor=BG,
+                    lightcolor=BTN_HOVER, darkcolor=BTN_HOVER, arrowcolor=MUTED, relief='flat', gripcount=0)
+    style.map('XD.Vertical.TScrollbar', background=[('active', MUTED)])
+    style.configure('XD.Horizontal.TProgressbar', background=ACCENT, troughcolor=BORDER, bordercolor=BORDER,
+                    lightcolor=ACCENT, darkcolor=ACCENT)
+
+
+# ---------------------------------------------------------------- 物理键位几何
+# (槽位, 矩阵行, 矩阵列, x, y, 宽, 高) —— 来自 XD60 rev2 info.json 的 LAYOUT_all
+SLOT_GEOM = [
+    (0, 0, 0, 0, 0, 1, 1), (1, 0, 1, 1, 0, 1, 1), (2, 0, 2, 2, 0, 1, 1), (3, 0, 3, 3, 0, 1, 1),
+    (4, 0, 4, 4, 0, 1, 1), (5, 0, 5, 5, 0, 1, 1), (6, 0, 6, 6, 0, 1, 1), (7, 0, 7, 7, 0, 1, 1),
+    (8, 0, 8, 8, 0, 1, 1), (9, 0, 9, 9, 0, 1, 1), (10, 0, 10, 10, 0, 1, 1), (11, 0, 11, 11, 0, 1, 1),
+    (12, 0, 12, 12, 0, 1, 1), (13, 0, 13, 13, 0, 1, 1), (14, 4, 9, 14, 0, 1, 1), (15, 1, 0, 0, 1, 1.5, 1),
+    (16, 1, 1, 1.5, 1, 1, 1), (17, 1, 2, 2.5, 1, 1, 1), (18, 1, 3, 3.5, 1, 1, 1), (19, 1, 4, 4.5, 1, 1, 1),
+    (20, 1, 5, 5.5, 1, 1, 1), (21, 1, 6, 6.5, 1, 1, 1), (22, 1, 7, 7.5, 1, 1, 1), (23, 1, 8, 8.5, 1, 1, 1),
+    (24, 1, 9, 9.5, 1, 1, 1), (25, 1, 10, 10.5, 1, 1, 1), (26, 1, 11, 11.5, 1, 1, 1), (27, 1, 12, 12.5, 1, 1, 1),
+    (28, 1, 13, 13.5, 1, 1.5, 1), (29, 2, 0, 0, 2, 1.75, 1), (30, 2, 1, 1.75, 2, 1, 1), (31, 2, 2, 2.75, 2, 1, 1),
+    (32, 2, 3, 3.75, 2, 1, 1), (33, 2, 4, 4.75, 2, 1, 1), (34, 2, 5, 5.75, 2, 1, 1), (35, 2, 6, 6.75, 2, 1, 1),
+    (36, 2, 7, 7.75, 2, 1, 1), (37, 2, 8, 8.75, 2, 1, 1), (38, 2, 9, 9.75, 2, 1, 1), (39, 2, 10, 10.75, 2, 1, 1),
+    (40, 2, 11, 11.75, 2, 1, 1), (41, 2, 12, 12.75, 2, 1, 1), (42, 2, 13, 13.75, 2, 1.25, 1), (43, 3, 0, 0, 3, 1, 1),
+    (44, 3, 1, 1, 3, 1, 1), (45, 3, 2, 2, 3, 1, 1), (46, 3, 3, 3, 3, 1, 1), (47, 3, 4, 4, 3, 1, 1),
+    (48, 3, 5, 5, 3, 1, 1), (49, 3, 6, 6, 3, 1, 1), (50, 3, 7, 7, 3, 1, 1), (51, 3, 8, 8, 3, 1, 1),
+    (52, 3, 9, 9, 3, 1, 1), (53, 3, 10, 10, 3, 1, 1), (54, 3, 11, 11, 3, 1, 1), (55, 4, 7, 12, 3, 1, 1),
+    (56, 3, 13, 13, 3, 1, 1), (57, 3, 12, 14, 3, 1, 1), (58, 4, 0, 0, 4, 1.25, 1), (59, 4, 1, 1.25, 4, 1.25, 1),
+    (60, 4, 2, 2.5, 4, 1.25, 1), (61, 4, 5, 3.75, 4, 6.25, 1), (62, 4, 10, 10, 4, 1, 1), (63, 4, 11, 11, 4, 1, 1),
+    (64, 4, 8, 12, 4, 1, 1), (65, 4, 12, 13, 4, 1, 1), (66, 4, 13, 14, 4, 1, 1),
+]
+SLOT_MATRIX = {s[0]: (s[1], s[2]) for s in SLOT_GEOM}
+
+LEGENDS = [
+    'Esc', '1', '2', '3', '4', '5', '6', '7', '8', '9', '0', '-', '=', 'Bksp', '`',
+    'Tab', 'Q', 'W', 'E', 'R', 'T', 'Y', 'U', 'I', 'O', 'P', '[', ']', '\\',
+    'Caps', 'A', 'S', 'D', 'F', 'G', 'H', 'J', 'K', 'L', ';', "'", '新键', 'Enter',
+    'Shift', 'ISO', 'Z', 'X', 'C', 'V', 'B', 'N', 'M', ',', '.', '/', 'RShift', '↑', 'Del',
+    'Ctrl', 'Win', 'Alt', 'Space', 'Fn', 'Menu', '←', '↓', '→',
+]
+
+# 配列： (分裂退格, 新增键, 分裂左Shift)；61 ANSI 单独处理
+PRESET_FLAGS = {
+    '65key': (0, 1, 0),
+    '64': (0, 0, 0),
+    '65bs': (1, 0, 0),
+    '65shift': (0, 0, 1),
+    '66bskey': (1, 1, 0),
+    '66bsshift': (1, 0, 1),
+    '66keyshift': (0, 1, 1),
+    '67': (1, 1, 1),
+    '61ansi': None,
+}
+LAYOUT_NAMES = [
+    ('65key', '65键 · 当前板（新增键）'),
+    ('64', '64键 · 标准（无新增键）'),
+    ('65bs', '65键 · 分裂退格'),
+    ('65shift', '65键 · 分裂左Shift'),
+    ('66bskey', '66键 · 分裂退格 + 新增键'),
+    ('66bsshift', '66键 · 分裂退格 + 分裂左Shift'),
+    ('66keyshift', '66键 · 新增键 + 分裂左Shift'),
+    ('67', '67键 · 全配列'),
+    ('61ansi', '61键 · ANSI 标准'),
+]
+ANSI61_PRESENT = set(list(range(0, 14)) + list(range(15, 29)) + list(range(29, 41)) +
+                     [42, 43] + list(range(45, 55)) + [56, 58, 59, 60, 61, 62, 63, 65, 66])
+ANSI61_GEOM = {
+    13: (13, 0, 2, 1), 42: (12.75, 2, 2.25, 1), 43: (0, 3, 2.25, 1), 56: (12.25, 3, 2.75, 1),
+    62: (10, 4, 1.25, 1), 63: (11.25, 4, 1.25, 1), 65: (12.5, 4, 1.25, 1), 66: (13.75, 4, 1.25, 1),
+}
+
+
+def layout_geometry(layout_id):
+    """返回当前配列下实际存在的键位 [(slot, x, y, w, h), ...]"""
+    out = []
+    if layout_id == '61ansi':
+        for slot, r, c, x, y, w, h in SLOT_GEOM:
+            if slot not in ANSI61_PRESENT:
+                continue
+            if slot in ANSI61_GEOM:
+                x, y, w, h = ANSI61_GEOM[slot]
+            out.append((slot, x, y, w, h))
+        return out
+    flags = PRESET_FLAGS.get(layout_id)
+    bs, key, shift = flags if flags else (0, 1, 0)
+    for slot, r, c, x, y, w, h in SLOT_GEOM:
+        if slot == 14 and not bs:
+            continue
+        if slot == 41 and not key:
+            continue
+        if slot == 44 and not shift:
+            continue
+        if slot == 13 and not bs:
+            w = 2
+        if slot == 43 and not shift:
+            w = 2
+        if slot == 42 and not key:
+            x, w = 12.75, 2.25
+        out.append((slot, x, y, w, h))
+    return out
+
+
+# ---------------------------------------------------------------- 键码表
+COMMON_KEYS = [
+    (0x0029, 'Esc', '退出键 Esc'), (0x002B, 'Tab', '制表键 Tab'), (0x0039, 'Caps', '大写锁定 CapsLock'),
+    (0x00E1, 'LShift', '左 Shift'), (0x00E5, 'RShift', '右 Shift'),
+    (0x00E0, 'LCtrl', '左 Ctrl'), (0x00E4, 'RCtrl', '右 Ctrl'),
+    (0x00E2, 'LAlt', '左 Alt'), (0x00E6, 'RAlt', '右 Alt'),
+    (0x00E3, 'Win', '左 Win / GUI'), (0x00E7, 'RWin', '右 Win / GUI'),
+    (0x002C, 'Space', '空格 Space'), (0x0028, 'Enter', '回车 Enter'), (0x002A, 'Bksp', '退格 Backspace'),
+    (0x004C, 'Del', '删除 Delete'), (0x0049, 'Ins', '插入 Insert'), (0x004A, 'Home', '行首 Home'),
+    (0x004D, 'End', '行尾 End'), (0x004B, 'PgUp', '上一页 PageUp'), (0x004E, 'PgDn', '下一页 PageDown'),
+    (0x0052, '↑', '上方向键 Up'), (0x0051, '↓', '下方向键 Down'),
+    (0x0050, '←', '左方向键 Left'), (0x004F, '→', '右方向键 Right'),
+    (0x0046, 'PrtSc', '截屏 PrintScreen'), (0x0047, 'ScrLk', '滚动锁定 ScrollLock'),
+    (0x0048, 'Pause', '暂停 Pause'), (0x0065, 'Menu', '菜单键 Application'),
+]
+
+
+def _build_keycodes():
+    K = []
+
+    def add(code, label, cat, desc):
+        K.append((code, label, cat, desc))
+
+    for code, label, desc in COMMON_KEYS:
+        add(code, label, '常用', desc)
+    for i, ch in enumerate('ABCDEFGHIJKLMNOPQRSTUVWXYZ'):
+        add(0x04 + i, ch, '字母', '字母 ' + ch)
+    for i, ch in enumerate('1234567890'):
+        add(0x1E + i, ch, '数字', '数字 ' + ch)
+    for code, label, desc in [
+        (0x002D, '-', '减号 / 下划线'), (0x002E, '=', '等号 / 加号'),
+        (0x002F, '[', '左方括号'), (0x0030, ']', '右方括号'), (0x0031, '\\', '反斜杠'),
+        (0x0032, '#', '非美式井号 #'), (0x0033, ';', '分号'), (0x0034, "'", '单引号'),
+        (0x0035, '`', '反引号 / 波浪号'), (0x0036, ',', '逗号'), (0x0037, '.', '句号'),
+        (0x0038, '/', '斜杠'), (0x0064, '\\', '非美式反斜杠'),
+    ]:
+        add(code, label, '符号', desc)
+    for i in range(1, 13):
+        add(0x3A + i - 1, 'F%d' % i, '功能键', '功能键 F%d' % i)
+    for i in range(13, 25):
+        add(0x68 + i - 13, 'F%d' % i, '功能键', '功能键 F%d' % i)
+    for code, label, desc in [
+        (0x0053, 'NumLk', '数字锁定 NumLock'), (0x0074, 'Exec', 'Execute'), (0x0075, 'Help', 'Help'),
+        (0x0076, 'Menu', 'Menu'), (0x0077, 'Sel', 'Select'), (0x0078, 'Stop', 'Stop'),
+        (0x0079, 'Again', 'Again'), (0x007A, 'Undo', '撤销 Undo'), (0x007B, 'Cut', '剪切 Cut'),
+        (0x007C, 'Copy', '复制 Copy'), (0x007D, 'Paste', '粘贴 Paste'), (0x007E, 'Find', '查找 Find'),
+    ]:
+        add(code, label, '控制', desc)
+    for code, label, desc in [
+        (0x0054, 'Num /', '小键盘 /'), (0x0055, 'Num *', '小键盘 *'), (0x0056, 'Num -', '小键盘 -'),
+        (0x0057, 'Num +', '小键盘 +'), (0x0058, 'Num Ent', '小键盘 Enter'), (0x0067, 'Num =', '小键盘 ='),
+        (0x0059, 'Num 1', '小键盘 1'), (0x005A, 'Num 2', '小键盘 2'), (0x005B, 'Num 3', '小键盘 3'),
+        (0x005C, 'Num 4', '小键盘 4'), (0x005D, 'Num 5', '小键盘 5'), (0x005E, 'Num 6', '小键盘 6'),
+        (0x005F, 'Num 7', '小键盘 7'), (0x0060, 'Num 8', '小键盘 8'), (0x0061, 'Num 9', '小键盘 9'),
+        (0x0062, 'Num 0', '小键盘 0'), (0x0063, 'Num .', '小键盘 .'),
+    ]:
+        add(code, label, '小键盘', desc)
+    for code, label, desc in [
+        (0x00A5, '电源', '系统电源 Power'), (0x00A6, '睡眠', '系统睡眠 Sleep'), (0x00A7, '唤醒', '系统唤醒 Wake'),
+        (0x00A8, '静音', '静音 Mute'), (0x00A9, '音量+', '音量加 Volume Up'), (0x00AA, '音量-', '音量减 Volume Down'),
+        (0x00AB, '下一曲', '下一曲 Next Track'), (0x00AC, '上一曲', '上一曲 Prev Track'),
+        (0x00AD, '停止', '停止播放 Stop'), (0x00AE, '播放/暂停', '播放 / 暂停 Play Pause'),
+        (0x00AF, '媒体选择', 'Media Select'), (0x00B0, '弹出', '弹出光驱 Eject'),
+        (0x00B1, '邮件', '打开邮件 Mail'), (0x00B2, '计算器', '计算器 Calculator'),
+        (0x00B3, '我的电脑', '我的电脑 My Computer'), (0x00B4, '浏览器搜索', '浏览器搜索'),
+        (0x00B5, '浏览器主页', '浏览器主页'), (0x00B6, '浏览器后退', '浏览器后退'),
+        (0x00B7, '浏览器前进', '浏览器前进'), (0x00B8, '浏览器停止', '浏览器停止'),
+        (0x00B9, '浏览器刷新', '浏览器刷新'), (0x00BA, '浏览器收藏', '浏览器收藏'),
+        (0x00BB, '快进', '媒体快进'), (0x00BC, '快退', '媒体快退'),
+        (0x00BD, '亮度+', '屏幕亮度加'), (0x00BE, '亮度-', '屏幕亮度减'),
+        (0x0236, '倍速-', 'Shift + , 网页播放器减速（B站 / YouTube 倍速降一档）'),
+        (0x0237, '倍速+', 'Shift + . 网页播放器加速（B站 / YouTube 倍速升一档）'),
+    ]:
+        add(code, label, '媒体/系统', desc)
+    for code, label, desc in [
+        (0x00CD, '鼠标↑', '鼠标指针向上'), (0x00CE, '鼠标↓', '鼠标指针向下'),
+        (0x00CF, '鼠标←', '鼠标指针向左'), (0x00D0, '鼠标→', '鼠标指针向右'),
+        (0x00D1, '左键', '鼠标左键'), (0x00D2, '右键', '鼠标右键'), (0x00D3, '中键', '鼠标中键'),
+        (0x00D4, '侧键1', '鼠标侧键 4'), (0x00D5, '侧键2', '鼠标侧键 5'),
+        (0x00D9, '滚轮↑', '鼠标滚轮向上'), (0x00DA, '滚轮↓', '鼠标滚轮向下'),
+        (0x00DB, '滚轮←', '鼠标滚轮向左'), (0x00DC, '滚轮→', '鼠标滚轮向右'),
+    ]:
+        add(code, label, '鼠标', desc)
+    for n in range(LAYERS):
+        add(0x5220 | n, 'MO(%d)' % n, '层级', '按住时临时切到第 %d 层' % (n + 1))
+        add(0x5260 | n, 'TG(%d)' % n, '层级', '按一下切换第 %d 层（开/关）' % (n + 1))
+        add(0x5200 | n, 'TO(%d)' % n, '层级', '直接切到第 %d 层' % (n + 1))
+        add(0x5280 | n, 'OSL(%d)' % n, '层级', '点一下后临时生效一次第 %d 层' % (n + 1))
+        add(0x5240 | n, 'DF(%d)' % n, '层级', '把默认层设为第 %d 层' % (n + 1))
+    for code, label, desc in [
+        (0x7E40, '灯开关', '背光开 / 关（Classic 灯光）'), (0x7E41, '灯上一', '上一种灯效'),
+        (0x7E42, '灯下一', '下一种灯效'), (0x7E43, '灯亮+', '背光亮度加一档'),
+        (0x7E44, '灯亮-', '背光亮度减一档'), (0x7E45, '灯速度', '切换灯效速度'),
+        (0x7E46, '灯切组', '自动灯效组 / 按键联动组'),
+    ]:
+        add(code, label, '灯光', desc)
+    add(0x0000, '×', '特殊', '空键（没有任何功能）KC_NO')
+    add(0x0001, '▽', '特殊', '透明键（沿用下层键位）KC_TRNS')
+    add(0x7C00, 'BOOT', '特殊', '进入烧录模式（Bootloader）QK_BOOT')
+    return K
+
+
+KEYCODES = _build_keycodes()
+CATEGORIES = ['常用', '全部', '字母', '数字', '符号', '功能键', '控制', '小键盘', '媒体/系统', '鼠标', '层级', '灯光', '特殊']
+NAME = {}
+for _c, _l, _cat, _d in KEYCODES:
+    NAME.setdefault(_c, (_l, _cat, _d))
+
+
+def kc_label(code):
+    return NAME.get(code, ('0x%04X' % code, '', ''))[0]
+
+
+def kc_desc(code):
+    return NAME.get(code, ('0x%04X' % code, '', '未知键码'))[2]
+
+
+KEY_PALETTES = {
+    'light': {
+        'empty': ('#F1F5F9', '#94A3B8', '#CBD5E1'), 'trns': ('#F8FAFC', '#94A3B8', '#CBD5E1'),
+        'layer': ('#EDE9FE', '#5B21B6', '#C4B5FD'), 'lighting': ('#FEF3C7', '#92400E', '#FCD34D'),
+        'boot': ('#FEE2E2', '#B91C1C', '#FCA5A5'), 'system': ('#E0F2FE', '#075985', '#7DD3FC'),
+        'media2': ('#DCFCE7', '#166534', '#86EFAC'), 'media': ('#FCE7F3', '#9D174D', '#F9A8D4'),
+        'combo': ('#FCE7F3', '#9D174D', '#F9A8D4'), 'normal': ('#FFFFFF', '#0F172A', '#CBD5E1'),
+    },
+    'dark': {
+        'empty': ('#172033', '#64748B', '#334155'), 'trns': ('#1B2638', '#64748B', '#334155'),
+        'layer': ('#312E81', '#DDD6FE', '#818CF8'), 'lighting': ('#78350F', '#FEF3C7', '#F59E0B'),
+        'boot': ('#7F1D1D', '#FECACA', '#EF4444'), 'system': ('#0C4A6E', '#BAE6FD', '#38BDF8'),
+        'media2': ('#14532D', '#D9F99D', '#4ADE80'), 'media': ('#831843', '#FBCFE8', '#F472B6'),
+        'combo': ('#831843', '#FBCFE8', '#F472B6'), 'normal': ('#334155', '#F1F5F9', '#475569'),
+    },
+}
+
+
+def key_colors(code):
+    """(背景, 文字, 边框)，随当前主题变化"""
+    pal = KEY_PALETTES.get(THEME, KEY_PALETTES['light'])
+    if code == 0x0000:
+        return pal['empty']
+    if code == 0x0001:
+        return pal['trns']
+    if 0x5200 <= code <= 0x529F:
+        return pal['layer']
+    if 0x7E40 <= code <= 0x7E46:
+        return pal['lighting']
+    if code == 0x7C00:
+        return pal['boot']
+    if 0x00E0 <= code <= 0x00E7:
+        return pal['system']
+    if 0x00CD <= code <= 0x00DF:
+        return pal['media2']
+    if 0x00A5 <= code <= 0x00C2:
+        return pal['media']
+    if 0x0100 <= code <= 0x1FFF:
+        return pal['combo']
+    return pal['normal']
+
+
+# 键盘捕获：Windows 虚拟键码 -> QMK 键码
+VK_TO_QMK = {
+    0x08: 0x002A, 0x09: 0x002B, 0x0D: 0x0028, 0x13: 0x0048, 0x14: 0x0039, 0x1B: 0x0029, 0x20: 0x002C,
+    0x21: 0x004B, 0x22: 0x004E, 0x23: 0x004D, 0x24: 0x004A, 0x25: 0x0050, 0x26: 0x0052, 0x27: 0x004F, 0x28: 0x0051,
+    0x2C: 0x0046, 0x2D: 0x0049, 0x2E: 0x004C, 0x2F: 0x007E, 0x5B: 0x00E3, 0x5C: 0x00E7, 0x5D: 0x0065, 0x5F: 0x00A6,
+    0x6A: 0x0055, 0x6B: 0x0057, 0x6D: 0x0056, 0x6E: 0x0063, 0x6F: 0x0054, 0x90: 0x0053, 0x91: 0x0047,
+    0xA0: 0x00E1, 0xA1: 0x00E5, 0xA2: 0x00E0, 0xA3: 0x00E4, 0xA4: 0x00E2, 0xA5: 0x00E6,
+    0xAD: 0x00A8, 0xAE: 0x00AA, 0xAF: 0x00A9, 0xB0: 0x00AB, 0xB1: 0x00AC, 0xB2: 0x00AD, 0xB3: 0x00AE,
+    0xA6: 0x00B6, 0xA7: 0x00B7, 0xA8: 0x00B9, 0xA9: 0x00B8, 0xAA: 0x00B4, 0xAB: 0x00BA, 0xAC: 0x00B5,
+    0xB4: 0x00B1, 0xB7: 0x00B2,
+    0xBA: 0x0033, 0xBB: 0x002E, 0xBC: 0x0036, 0xBD: 0x002D, 0xBE: 0x0037, 0xBF: 0x0038, 0xC0: 0x0035,
+    0xDB: 0x002F, 0xDC: 0x0031, 0xDD: 0x0030, 0xDE: 0x0034, 0xE2: 0x0064,
+    0x10: 0x00E1, 0x11: 0x00E0, 0x12: 0x00E2,
+}
+for _i in range(26):
+    VK_TO_QMK[0x41 + _i] = 0x04 + _i
+for _i in range(10):
+    VK_TO_QMK[0x30 + _i] = 0x27 if _i == 0 else 0x1E + (_i - 1)
+for _i in range(12):
+    VK_TO_QMK[0x70 + _i] = 0x3A + _i
+for _i in range(12):
+    VK_TO_QMK[0x7C + _i] = 0x68 + _i
+VK_TO_QMK[0x60] = 0x62
+for _i in range(1, 10):
+    VK_TO_QMK[0x60 + _i] = 0x59 + (_i - 1)
+
+
+# ---------------------------------------------------------------- 默认配置
+DEFAULT_LAYER0 = [
+    0x0029, 0x001E, 0x001F, 0x0020, 0x0021, 0x0022, 0x0023, 0x0024, 0x0025, 0x0026,
+    0x0027, 0x002D, 0x002E, 0x002A, 0x0035, 0x002B, 0x0014, 0x001A, 0x0008, 0x0015,
+    0x0017, 0x001C, 0x0018, 0x000C, 0x0012, 0x0013, 0x002F, 0x0030, 0x0031, 0x0039,
+    0x0004, 0x0016, 0x0007, 0x0009, 0x000A, 0x000B, 0x000D, 0x000E, 0x000F, 0x0033,
+    0x0034, 0x004C, 0x0028, 0x00E1, 0x0000, 0x001D, 0x001B, 0x0006, 0x0019, 0x0005,
+    0x0011, 0x0010, 0x0036, 0x0037, 0x0038, 0x00E5, 0x0052, 0x004D, 0x00E0, 0x00E3,
+    0x00E2, 0x002C, 0x5221, 0x0065, 0x0050, 0x0051, 0x004F,
+]
+DEFAULT_LAYER1 = [
+    0x7C00, 0x003A, 0x003B, 0x003C, 0x003D, 0x003E, 0x003F, 0x0040, 0x0041, 0x0042,
+    0x0043, 0x0044, 0x0045, 0x0068, 0x0069, 0x0000, 0x00D9, 0x0052, 0x00DA, 0x002A,
+    0x004A, 0x00B2, 0x0000, 0x0049, 0x0000, 0x0046, 0x0047, 0x0048, 0x004C, 0x0000,
+    0x0050, 0x0051, 0x004F, 0x004C, 0x004D, 0x004E, 0x0000, 0x7E46, 0x7E40, 0x004A,
+    0x004B, 0x0049, 0x0028, 0x00E1, 0x0000, 0x7E45, 0x0065, 0x0000, 0x7E41, 0x7E42,
+    0x00AA, 0x00A9, 0x00A8, 0x004D, 0x004E, 0x00E5, 0x7E43, 0x004D, 0x00E0, 0x00E3,
+    0x00E2, 0x002C, 0x5221, 0x0065, 0x004A, 0x7E44, 0x004D,
+]
+
+
+DEFAULT_LAYER_NAMES = ['基础层', 'Fn 层', '第 3 层', '第 4 层', '第 5 层', '第 6 层', '第 7 层', '第 8 层']
+
+
+def default_config():
+    layers = [list(DEFAULT_LAYER0), list(DEFAULT_LAYER1)]
+    layers += [[0x0001] * 67 for _ in range(LAYERS - 2)]
+    return {'version': 1, 'layout': '65key', 'layers': layers, 'layer_names': list(DEFAULT_LAYER_NAMES)}
+
+
+def normalize_config(data):
+    try:
+        if not isinstance(data, dict):
+            return None
+        layout = data.get('layout', '65key')
+        if layout not in PRESET_FLAGS:
+            layout = '65key'
+        src_layers = data.get('layers')
+        if not isinstance(src_layers, list) or len(src_layers) < 2:
+            return None
+        out = []
+        for L in range(LAYERS):
+            src = src_layers[L] if L < len(src_layers) and isinstance(src_layers[L], list) else [0x0001] * 67
+            row = []
+            for i in range(67):
+                v = src[i] if i < len(src) else 0x0001
+                if not isinstance(v, int) or isinstance(v, bool) or v < 0 or v > 0xFFFF:
+                    v = 0x0001
+                row.append(v)
+            out.append(row)
+        src_names = data.get('layer_names')
+        names = []
+        for i in range(LAYERS):
+            nm = src_names[i] if isinstance(src_names, list) and i < len(src_names) and isinstance(src_names[i], str) else ''
+            nm = nm.strip().replace('\n', ' ').replace('\r', ' ')[:12]
+            if not nm:
+                nm = DEFAULT_LAYER_NAMES[i]
+            names.append(nm)
+        return {'version': 1, 'layout': layout, 'layers': out, 'layer_names': names}
+    except Exception:
+        return None
+
+
+# ---------------------------------------------------------------- HEX 处理
+def parse_ihex(text):
+    img = bytearray(b'\xff' * FLASH_SIZE)
+    for line in text.splitlines():
+        line = line.strip()
+        if not line.startswith(':'):
+            continue
+        try:
+            raw = bytes.fromhex(line[1:])
+        except ValueError:
+            continue
+        if len(raw) < 5 or (sum(raw) & 0xFF) != 0:
+            continue
+        n, addr, typ = raw[0], (raw[1] << 8) | raw[2], raw[3]
+        if typ == 0 and len(raw) >= 5 + n:
+            if addr + n <= len(img):
+                img[addr:addr + n] = raw[4:4 + n]
+        elif typ == 1:
+            break
+    return bytes(img)
+
+
+def write_ihex(img, path):
+    lines = []
+    for addr in range(0, len(img), 16):
+        chunk = img[addr:addr + 16]
+        rec = bytes([len(chunk), (addr >> 8) & 0xFF, addr & 0xFF, 0]) + chunk
+        chk = (-sum(rec)) & 0xFF
+        lines.append(':' + (rec + bytes([chk])).hex().upper())
+    lines.append(':00000001FF')
+    with open(path, 'w', encoding='ascii', newline='\n') as f:
+        f.write('\n'.join(lines) + '\n')
+
+
+def load_base():
+    with open(BASE_HEX, 'r', encoding='ascii') as f:
+        text = f.read()
+    img = parse_ihex(text)
+    if len(img) != FLASH_SIZE:
+        raise ValueError('base.hex 大小不正确')
+    return img
+
+
+def build_image(cfg, base_img):
+    """把配置写入 base.hex 的键位表，返回整片镜像（0x7000 字节）"""
+    img = bytearray(base_img)
+    present = {s[0] for s in layout_geometry(cfg['layout'])}
+    for L in range(LAYERS):
+        row = [0] * MATRIX_SIZE
+        for slot, (r, c) in SLOT_MATRIX.items():
+            if slot in present:
+                row[r * COLS + c] = cfg['layers'][L][slot] & 0xFFFF
+        struct.pack_into('<%dH' % MATRIX_SIZE, img, KEYMAP_OFFSET + L * MATRIX_SIZE * 2, *row)
+    return bytes(img)
+
+
+# ---------------------------------------------------------------- 窗口 / 状态辅助
+GEOM_RE = re.compile(r'^(\d+)x(\d+)([+-]\d+)([+-]\d+)$')
+
+
+def work_area(root=None):
+    """主屏可用区域 (left, top, right, bottom)，已扣除任务栏"""
+    try:
+        rect = wt.RECT()
+        if ctypes.windll.user32.SystemParametersInfoW(0x0030, 0, ctypes.byref(rect), 0):
+            if rect.right > rect.left and rect.bottom > rect.top:
+                return rect.left, rect.top, rect.right, rect.bottom
+    except Exception:
+        pass
+    try:
+        w = root.winfo_screenwidth() if root is not None else 1920
+        h = root.winfo_screenheight() if root is not None else 1080
+    except Exception:
+        w, h = 1920, 1080
+    return 0, 0, w, max(400, h - 48)
+
+
+def load_json_file(path):
+    try:
+        with open(path, 'r', encoding='utf-8') as f:
+            return json.load(f)
+    except Exception:
+        return None
+
+
+def save_json_file(path, data):
+    try:
+        with open(path, 'w', encoding='utf-8') as f:
+            json.dump(data, f, ensure_ascii=False, indent=1)
+        return True
+    except Exception:
+        return False
+
+
+def load_flash_snapshot():
+    """读取上次成功烧录的键位快照；文件不存在或内容不对返回 None"""
+    data = load_json_file(FLASH_SNAPSHOT_PATH)
+    if not isinstance(data, dict):
+        return None
+    layout = data.get('layout')
+    if layout not in PRESET_FLAGS:
+        return None
+    layers = data.get('layers')
+    if not isinstance(layers, list) or len(layers) < LAYERS:
+        return None
+    out = []
+    for L in range(LAYERS):
+        src = layers[L]
+        if not isinstance(src, list) or len(src) < 67:
+            return None
+        row = []
+        for i in range(67):
+            v = src[i]
+            if not isinstance(v, int) or isinstance(v, bool) or v < 0 or v > 0xFFFF:
+                return None
+            row.append(v)
+        out.append(row)
+    t = data.get('time', 0)
+    if not isinstance(t, (int, float)):
+        t = 0
+    return {'time': t, 'layout': layout, 'layers': out}
+
+
+def snapshot_from_image(img, layout):
+    """从固件镜像中读出键位表，生成快照（不存在的位置固件里写的是 KC_NO=0）"""
+    layers = []
+    present = set(s[0] for s in layout_geometry(layout))
+    for L in range(LAYERS):
+        vals = struct.unpack_from('<%dH' % MATRIX_SIZE, img, KEYMAP_OFFSET + L * MATRIX_SIZE * 2)
+        row = [0x0000] * 67
+        for slot, (r, c) in SLOT_MATRIX.items():
+            if slot in present:
+                row[slot] = vals[r * COLS + c]
+        layers.append(row)
+    return {'time': 0, 'layout': layout, 'layers': layers}
+
+
+def make_flash_snapshot(cfg):
+    """把将要烧录的配置整理成快照；当前配列下不存在的键在固件里是 0，统一记为 0"""
+    present = set(s[0] for s in layout_geometry(cfg['layout']))
+    layers = []
+    for L in range(LAYERS):
+        row = [0x0000] * 67
+        for s in present:
+            row[s] = cfg['layers'][L][s]
+        layers.append(row)
+    return {'time': time.time(), 'layout': cfg['layout'], 'layers': layers}
+
+
+def sync_diff_count(cfg, snap):
+    """当前配置与上次烧录进键盘的配置相差多少处；没有烧录记录返回 None"""
+    if not snap:
+        return None
+    n = 0
+    if cfg.get('layout') != snap.get('layout'):
+        n += 1
+    present = set(s[0] for s in layout_geometry(cfg['layout'])) | set(s[0] for s in layout_geometry(snap['layout']))
+    for L in range(LAYERS):
+        a = cfg['layers'][L]
+        b = snap['layers'][L]
+        for s in present:
+            if a[s] != b[s]:
+                n += 1
+    return n
+
+
+# ---------------------------------------------------------------- 层入口检查
+LAYER_KEY_BASES = ((0x5220, 'MO'), (0x5260, 'TG'), (0x5200, 'TO'), (0x5280, 'OSL'), (0x5240, 'DF'))
+
+
+def layer_key_info(code):
+    """若是切层键返回 (类型, 目标层号)，否则 None"""
+    base = code & 0xFFE0
+    for b, kind in LAYER_KEY_BASES:
+        if base == b:
+            return kind, code & 0x1F
+    return None
+
+
+def check_layers(cfg):
+    """检查层级入口，返回 (trapped, unreachable)
+
+    trapped: 能进去但进去后没有任何键能回基础层（烧录前应修复），
+             每项 {'layer', 'label', 'reasons': [...], 'fix': {slot: new_code} 或 None}
+    unreachable: 设了键位却没有任何键能进入的层（仅提示）
+    """
+    present = sorted(s[0] for s in layout_geometry(cfg['layout']))
+    layers = cfg['layers']
+    names = list(cfg.get('layer_names') or DEFAULT_LAYER_NAMES)
+
+    def nm(i):
+        return names[i] if 0 <= i < len(names) and names[i] else DEFAULT_LAYER_NAMES[i]
+
+    def effective(layer, slot):
+        v = layers[layer][slot]
+        if v == 0x0001 and layer != 0:
+            return layers[0][slot]
+        return v
+
+    # 从基础层出发，计算哪些层能被进入（考虑透明键落到基础层）
+    reachable = {0}
+    changed = True
+    while changed:
+        changed = False
+        for M in list(reachable):
+            for slot in present:
+                info = layer_key_info(effective(M, slot))
+                if info and 0 <= info[1] < LAYERS and info[1] not in reachable:
+                    reachable.add(info[1])
+                    changed = True
+
+    trapped, unreachable = [], []
+    for L in range(1, LAYERS):
+        nonempty = any(layers[L][s] not in (0x0000, 0x0001) for s in present)
+        if L not in reachable:
+            if nonempty:
+                if nm(L) == DEFAULT_LAYER_NAMES[L]:
+                    msg = '第 %d 层已经设了键位，但没有任何键能进入这一层。' % (L + 1)
+                else:
+                    msg = '「%s」（第 %d 层）已经设了键位，但没有任何键能进入这一层。' % (nm(L), L + 1)
+                unreachable.append({'layer': L, 'message': msg})
+            continue
+
+        entries = []
+        for M in sorted(reachable):
+            for slot in present:
+                info = layer_key_info(effective(M, slot))
+                if info and info[1] == L and info[0] in ('TG', 'TO', 'DF'):
+                    entries.append((M, slot, info[0]))
+        tg_to = [e for e in entries if e[2] in ('TG', 'TO')]
+        has_df = any(e[2] == 'DF' for e in entries)
+        if not tg_to and not has_df:
+            continue  # 只有 MO / OSL 这类临时入口，松手即回，不会困住
+
+        fix = {}
+
+        def exit_ok():
+            for slot in present:
+                v = fix.get(slot, layers[L][slot])
+                if v == 0x0001:
+                    v = layers[0][slot]
+                info = layer_key_info(v)
+                if not info:
+                    continue
+                kind, n = info
+                if tg_to and ((kind == 'TG' and n == L) or (kind == 'TO' and n != L)):
+                    return True
+                if has_df and kind == 'DF' and n != L:
+                    return True
+            return False
+
+        reasons = []
+        if tg_to and not exit_ok():
+            # 最常见：入口 TG(L) 的同一位置在本层被设成了空键（×），挡住了退出
+            blocked = None
+            for M, slot, kind in tg_to:
+                if kind == 'TG' and layers[L][slot] == 0x0000:
+                    blocked = slot
+                    break
+            if blocked is not None:
+                fix[blocked] = 0x0001
+                if exit_ok():
+                    reasons.append('「%s」的 %s 位置现在是空键（×），挡住了基础层的 TG(%d)，进去后按不回来 → 恢复为透明（▽）'
+                                   % (nm(L), LEGENDS[blocked], L))
+                else:
+                    fix.pop(blocked, None)
+            if not exit_ok():
+                cands = [s for s in present if s not in fix and layers[L][s] == 0x0000]
+                if not cands:
+                    cands = [s for s in present if s not in fix and layers[L][s] == 0x0001]
+                if cands:
+                    slot = cands[0]
+                    fix[slot] = 0x5200
+                    reasons.append('「%s」没有能回到基础层的键 → 在 %s 位置添加 TO(0)（按一下直接回基础层）'
+                                   % (nm(L), LEGENDS[slot]))
+                elif not reasons:
+                    reasons.append('「%s」进去后没有能回到基础层的键 → 请在本层给某个键设 TO(0)（直达基础层）' % nm(L))
+        if has_df and not exit_ok():
+            cands = [s for s in present if s not in fix and layers[L][s] == 0x0000]
+            if not cands:
+                cands = [s for s in present if s not in fix and layers[L][s] == 0x0001]
+            if cands:
+                slot = cands[0]
+                fix[slot] = 0x5240
+                reasons.append('「%s」没有能切回其它默认层的键 → 在 %s 位置添加 DF(0)' % (nm(L), LEGENDS[slot]))
+            elif not reasons:
+                reasons.append('「%s」没有能切回其它默认层的键 → 请在本层给某个键设 DF(0)' % nm(L))
+
+        if reasons:
+            trapped.append({'layer': L, 'label': '「%s」（第 %d 层）' % (nm(L), L + 1),
+                            'reasons': reasons, 'fix': fix or None, 'has_fix': bool(fix)})
+    return trapped, unreachable
+
+
+# ---------------------------------------------------------------- USB 状态检测
+class _SP_DEVINFO_DATA(ctypes.Structure):
+    _fields_ = [('cbSize', wt.DWORD), ('ClassGuid', ctypes.c_byte * 16), ('DevInst', wt.DWORD), ('Reserved', ctypes.c_void_p)]
+
+
+_SETUPAPI = None
+
+
+def _get_setupapi():
+    api = ctypes.WinDLL('setupapi', use_last_error=True)
+    api.SetupDiGetClassDevsW.restype = ctypes.c_void_p
+    api.SetupDiGetClassDevsW.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, wt.DWORD]
+    api.SetupDiEnumDeviceInfo.argtypes = [ctypes.c_void_p, wt.DWORD, ctypes.POINTER(_SP_DEVINFO_DATA)]
+    api.SetupDiEnumDeviceInfo.restype = wt.BOOL
+    api.SetupDiGetDeviceRegistryPropertyW.argtypes = [ctypes.c_void_p, ctypes.POINTER(_SP_DEVINFO_DATA), wt.DWORD,
+                                                      ctypes.POINTER(wt.DWORD), ctypes.c_void_p, wt.DWORD, ctypes.POINTER(wt.DWORD)]
+    api.SetupDiGetDeviceRegistryPropertyW.restype = wt.BOOL
+    api.SetupDiDestroyDeviceInfoList.argtypes = [ctypes.c_void_p]
+    return api
+
+
+def usb_status():
+    """返回 'dfu'（烧录模式）/ 'kbd'（正常连接）/ 'none'"""
+    global _SETUPAPI
+    try:
+        if _SETUPAPI is None:
+            _SETUPAPI = _get_setupapi()
+        api = _SETUPAPI
+        h = api.SetupDiGetClassDevsW(None, None, None, 0x2 | 0x4)
+        if not h:
+            return 'none'
+        dfu = kbd = False
+        i = 0
+        while True:
+            d = _SP_DEVINFO_DATA()
+            d.cbSize = ctypes.sizeof(_SP_DEVINFO_DATA)
+            if not api.SetupDiEnumDeviceInfo(h, i, ctypes.byref(d)):
+                break
+            i += 1
+            buf = ctypes.create_unicode_buffer(1024)
+            req = wt.DWORD(0)
+            rt = wt.DWORD(0)
+            if api.SetupDiGetDeviceRegistryPropertyW(h, ctypes.byref(d), 1, ctypes.byref(rt), buf,
+                                                    ctypes.sizeof(buf), ctypes.byref(req)):
+                s = ctypes.string_at(buf, req.value).decode('utf-16le', 'ignore')
+                if 'VID_03EB&PID_2FF4' in s:
+                    dfu = True
+                if 'VID_7844&PID_6060' in s:
+                    kbd = True
+            if dfu and kbd:
+                break
+        api.SetupDiDestroyDeviceInfoList(h)
+        if dfu:
+            return 'dfu'
+        return 'kbd' if kbd else 'none'
+    except Exception:
+        return 'none'
+
+
+def run_dfu(args, timeout=90):
+    si = subprocess.STARTUPINFO()
+    si.dwFlags |= subprocess.STARTF_USESHOWWINDOW
+    return subprocess.run([DFU_PROG, 'atmega32u4'] + args, cwd=TOOLS_DIR, capture_output=True, text=True,
+                          timeout=timeout, creationflags=0x08000000, startupinfo=si)
+
+
+# ---------------------------------------------------------------- QMK raw HID 层级同步
+# 固件通过 raw HID（usage page 0xFF60 / usage 0x61，32 字节报告）上报当前层级：
+#   键盘 -> 电脑  58 D6 01 <最高活动层> <layer_state 4 字节>
+#   电脑 -> 键盘  58 D6 02 ...（查询）
+class _GUID(ctypes.Structure):
+    _fields_ = [('Data1', wt.DWORD), ('Data2', wt.WORD), ('Data3', wt.WORD), ('Data4', ctypes.c_ubyte * 8)]
+
+
+class _SP_DEVICE_INTERFACE_DATA(ctypes.Structure):
+    _fields_ = [('cbSize', wt.DWORD), ('InterfaceClassGuid', ctypes.c_byte * 16), ('Flags', wt.DWORD),
+                ('Reserved', ctypes.c_void_p)]
+
+
+class _HIDD_ATTRIBUTES(ctypes.Structure):
+    _fields_ = [('Size', wt.ULONG), ('VendorID', wt.USHORT), ('ProductID', wt.USHORT), ('VersionNumber', wt.USHORT)]
+
+
+class _OVERLAPPED(ctypes.Structure):
+    _fields_ = [('Internal', ctypes.c_void_p), ('InternalHigh', ctypes.c_void_p), ('Offset', wt.DWORD),
+                ('OffsetHigh', wt.DWORD), ('hEvent', ctypes.c_void_p)]
+
+
+_HID_API = None
+
+
+def _hid_api():
+    global _HID_API
+    if _HID_API is not None:
+        return _HID_API
+    hid = ctypes.WinDLL('hid', use_last_error=True)
+    k32 = ctypes.WinDLL('kernel32', use_last_error=True)
+    sa = ctypes.WinDLL('setupapi', use_last_error=True)
+    hid.HidD_GetHidGuid.argtypes = [ctypes.POINTER(_GUID)]
+    hid.HidD_GetAttributes.argtypes = [ctypes.c_void_p, ctypes.POINTER(_HIDD_ATTRIBUTES)]
+    hid.HidD_GetAttributes.restype = wt.BOOLEAN
+    hid.HidD_GetPreparsedData.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p)]
+    hid.HidD_GetPreparsedData.restype = wt.BOOLEAN
+    hid.HidD_FreePreparsedData.argtypes = [ctypes.c_void_p]
+    hid.HidP_GetCaps.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
+    hid.HidP_GetCaps.restype = ctypes.c_long
+    sa.SetupDiGetClassDevsW.restype = ctypes.c_void_p
+    sa.SetupDiGetClassDevsW.argtypes = [ctypes.POINTER(_GUID), ctypes.c_void_p, ctypes.c_void_p, wt.DWORD]
+    sa.SetupDiEnumDeviceInterfaces.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.POINTER(_GUID), wt.DWORD,
+                                               ctypes.POINTER(_SP_DEVICE_INTERFACE_DATA)]
+    sa.SetupDiEnumDeviceInterfaces.restype = wt.BOOL
+    sa.SetupDiGetDeviceInterfaceDetailW.argtypes = [ctypes.c_void_p, ctypes.POINTER(_SP_DEVICE_INTERFACE_DATA),
+                                                    ctypes.c_void_p, wt.DWORD, ctypes.POINTER(wt.DWORD), ctypes.c_void_p]
+    sa.SetupDiGetDeviceInterfaceDetailW.restype = wt.BOOL
+    sa.SetupDiDestroyDeviceInfoList.argtypes = [ctypes.c_void_p]
+    k32.CreateFileW.restype = ctypes.c_void_p
+    k32.CreateFileW.argtypes = [ctypes.c_wchar_p, wt.DWORD, wt.DWORD, ctypes.c_void_p, wt.DWORD, wt.DWORD,
+                                ctypes.c_void_p]
+    k32.CloseHandle.argtypes = [ctypes.c_void_p]
+    k32.ReadFile.argtypes = [ctypes.c_void_p, ctypes.c_void_p, wt.DWORD, ctypes.POINTER(wt.DWORD), ctypes.c_void_p]
+    k32.ReadFile.restype = wt.BOOL
+    k32.WriteFile.argtypes = [ctypes.c_void_p, ctypes.c_void_p, wt.DWORD, ctypes.POINTER(wt.DWORD), ctypes.c_void_p]
+    k32.WriteFile.restype = wt.BOOL
+    k32.CancelIoEx.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
+    k32.CancelIoEx.restype = wt.BOOL
+    k32.CreateEventW.restype = ctypes.c_void_p
+    k32.CreateEventW.argtypes = [ctypes.c_void_p, wt.BOOL, wt.BOOL, ctypes.c_wchar_p]
+    k32.WaitForSingleObject.argtypes = [ctypes.c_void_p, wt.DWORD]
+    k32.WaitForSingleObject.restype = wt.DWORD
+    k32.GetOverlappedResult.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.POINTER(wt.DWORD), wt.BOOL]
+    k32.GetOverlappedResult.restype = wt.BOOL
+    _HID_API = (hid, k32, sa)
+    return _HID_API
+
+
+def _find_raw_hid_path():
+    """找到 XD60（7844:6060）的 raw HID 接口路径，找不到返回 None"""
+    hid, k32, sa = _hid_api()
+    guid = _GUID()
+    hid.HidD_GetHidGuid(ctypes.byref(guid))
+    hdev = sa.SetupDiGetClassDevsW(ctypes.byref(guid), None, None, 0x12)  # PRESENT | DEVICEINTERFACE
+    if not hdev:
+        return None
+    found = None
+    try:
+        i = 0
+        while True:
+            ifd = _SP_DEVICE_INTERFACE_DATA()
+            ifd.cbSize = ctypes.sizeof(_SP_DEVICE_INTERFACE_DATA)
+            if not sa.SetupDiEnumDeviceInterfaces(hdev, None, ctypes.byref(guid), i, ctypes.byref(ifd)):
+                break
+            i += 1
+            req = wt.DWORD(0)
+            sa.SetupDiGetDeviceInterfaceDetailW(hdev, ctypes.byref(ifd), None, 0, ctypes.byref(req), None)
+            if req.value <= 0:
+                continue
+            buf = ctypes.create_string_buffer(req.value)
+            ctypes.c_uint32.from_buffer(buf).value = 8 if ctypes.sizeof(ctypes.c_void_p) == 8 else 6
+            if not sa.SetupDiGetDeviceInterfaceDetailW(hdev, ctypes.byref(ifd), buf, req.value, ctypes.byref(req), None):
+                continue
+            path = ctypes.wstring_at(ctypes.addressof(buf) + 4)
+            h = k32.CreateFileW(path, 0xC0000000, 3, None, 3, 0, None)
+            if not h or h == ctypes.c_void_p(-1).value:
+                continue
+            try:
+                attr = _HIDD_ATTRIBUTES()
+                attr.Size = ctypes.sizeof(_HIDD_ATTRIBUTES)
+                if not hid.HidD_GetAttributes(h, ctypes.byref(attr)):
+                    continue
+                if attr.VendorID != 0x7844 or attr.ProductID != 0x6060:
+                    continue
+                pp = ctypes.c_void_p()
+                if not hid.HidD_GetPreparsedData(h, ctypes.byref(pp)):
+                    continue
+                caps = ctypes.create_string_buffer(256)
+                st = hid.HidP_GetCaps(pp, caps)
+                hid.HidD_FreePreparsedData(pp)
+                if st != 0x00110000:  # HIDP_STATUS_SUCCESS
+                    continue
+                usage, usage_page = struct.unpack_from('<HH', caps.raw, 0)
+                if usage_page == 0xFF60 and usage == 0x61:
+                    found = path
+                    break
+            finally:
+                k32.CloseHandle(h)
+    except Exception:
+        pass
+    finally:
+        sa.SetupDiDestroyDeviceInfoList(hdev)
+    return found
+
+
+def _open_raw_hid():
+    """打开 XD60 raw HID 接口（重叠 I/O，读写可带超时，旧固件不回应也不会卡死）"""
+    hid, k32, sa = _hid_api()
+    path = _find_raw_hid_path()
+    if not path:
+        return None
+    h = k32.CreateFileW(path, 0xC0000000, 3, None, 3, 0x40000000, None)  # FILE_FLAG_OVERLAPPED
+    if not h or h == ctypes.c_void_p(-1).value:
+        return None
+    return h
+
+
+def _hid_read_timeout(h, size=33, timeout_ms=300):
+    """从 raw HID 读一帧（重叠 I/O，超时返回 None）"""
+    hid, k32, sa = _hid_api()
+    ov = _OVERLAPPED()
+    ev = k32.CreateEventW(None, True, False, None)
+    if not ev:
+        return None
+    ov.hEvent = ev
+    buf = ctypes.create_string_buffer(size)
+    n = wt.DWORD(0)
+    got = None
+    try:
+        ok = k32.ReadFile(h, buf, size, ctypes.byref(n), ctypes.byref(ov))
+        if ok:
+            got = buf.raw[:n.value]
+        elif ctypes.get_last_error() == 997:  # ERROR_IO_PENDING
+            if k32.WaitForSingleObject(ev, max(1, int(timeout_ms))) == 0:
+                if k32.GetOverlappedResult(h, ctypes.byref(ov), ctypes.byref(n), False):
+                    got = buf.raw[:n.value]
+            else:
+                k32.CancelIoEx(h, ctypes.byref(ov))
+                k32.WaitForSingleObject(ev, 80)
+    except Exception:
+        got = None
+    finally:
+        k32.CloseHandle(ev)
+    return got
+
+
+def _hid_write_timeout(h, data, timeout_ms=300):
+    """向 raw HID 写一帧（重叠 I/O，超时返回 False）"""
+    hid, k32, sa = _hid_api()
+    ov = _OVERLAPPED()
+    ev = k32.CreateEventW(None, True, False, None)
+    if not ev:
+        return False
+    ov.hEvent = ev
+    payload = bytes(data)
+    cbuf = ctypes.create_string_buffer(payload, len(payload))
+    n = wt.DWORD(0)
+    ok_out = False
+    try:
+        ok = k32.WriteFile(h, cbuf, len(payload), ctypes.byref(n), ctypes.byref(ov))
+        if ok:
+            ok_out = n.value > 0
+        elif ctypes.get_last_error() == 997:
+            if k32.WaitForSingleObject(ev, max(1, int(timeout_ms))) == 0:
+                if k32.GetOverlappedResult(h, ctypes.byref(ov), ctypes.byref(n), False):
+                    ok_out = n.value > 0
+            else:
+                k32.CancelIoEx(h, ctypes.byref(ov))
+                k32.WaitForSingleObject(ev, 80)
+    except Exception:
+        ok_out = False
+    finally:
+        k32.CloseHandle(ev)
+    return ok_out
+
+
+def _extract_report(data):
+    """从 HID 读到的原始数据里找到 58 D6 开头的报告体，返回从 0x58 起的内容（含可能的报告 ID 前缀偏移 0 或 1）"""
+    if not data:
+        return None
+    for off in (0, 1):
+        if len(data) >= off + 3 and data[off] == 0x58 and data[off + 1] == 0xD6:
+            return data[off:]
+    return None
+
+
+def _parse_layer_report(data):
+    rep = _extract_report(data)
+    if rep and len(rep) >= 4 and rep[2] == 0x01:
+        return rep[3]
+    return None
+
+
+def _parse_key_events_report(data):
+    """解析 58 D6 07 <count> <event...>：event = ((row*COLS+col)<<1) | 按下?1:0"""
+    rep = _extract_report(data)
+    if not rep or len(rep) < 4 or rep[2] != 0x07:
+        return None
+    n = rep[3]
+    out = []
+    for i in range(min(n, 28)):
+        if 4 + i >= len(rep):
+            break
+        v = rep[4 + i]
+        r, c = divmod(v >> 1, COLS)
+        if 0 <= r < ROWS and 0 <= c < COLS:
+            out.append((r, c, bool(v & 1)))
+    return out
+
+
+class LayerSync(threading.Thread):
+    """后台线程：独占 raw HID 接口，负责当前层上报 / 按键测试事件轮询 / 键位表回读
+
+    回调 on_event(kind, value)：
+      'conn'     True / False
+      'layer'    当前最高活动层号
+      'keys'     [(row, col, pressed), ...]          按键测试事件
+      'keymap'   bytes（1120 字节键位表）或 None       回读结果
+      'testfail' True                                键盘不响应按键测试（多半是旧固件）
+    """
+
+    def __init__(self, on_event):
+        super().__init__(daemon=True)
+        self.on_event = on_event
+        self.stop_flag = False
+        self._evt = threading.Event()
+        self._cmd_q = queue.Queue()
+        self._test = False
+        self._write_len = None
+
+    def stop(self):
+        self.stop_flag = True
+        self._evt.set()
+
+    def set_test_mode(self, on):
+        self._test = bool(on)
+        self._evt.set()
+
+    def request_keymap(self):
+        self._cmd_q.put('keymap')
+        self._evt.set()
+
+    def _send_cmd(self, h, payload, timeout_ms=250):
+        """写一条命令；Windows raw HID 输出报告通常要先补 1 字节报告 ID（共 33 字节），也兼容 32 字节"""
+        sizes = [self._write_len] if self._write_len else [33, 32]
+        for size in sizes:
+            if size == 33:
+                buf = b'\x00' + payload + bytes(32 - len(payload))
+            else:
+                buf = payload + bytes(32 - len(payload))
+            if _hid_write_timeout(h, buf, timeout_ms):
+                self._write_len = size
+                return True
+        return False
+
+    def _request_layer(self, h, timeout_ms=250):
+        if not self._send_cmd(h, bytes([0x58, 0xD6, 0x02]), timeout_ms):
+            return None
+        rep = _extract_report(_hid_read_timeout(h, 33, timeout_ms))
+        if rep and len(rep) >= 4 and rep[2] == 0x01:
+            return rep[3]
+        return None
+
+    def _read_keymap(self, h):
+        """逐块读取键盘里的键位表（每块 24 字节，8 层共 1120 字节）"""
+        total = None
+        out = bytearray()
+        off = 0
+        while off <= 4096:
+            payload = bytes([0x58, 0xD6, 0x05, off & 0xFF, (off >> 8) & 0xFF])
+            if not self._send_cmd(h, payload, 300):
+                return None
+            rep = _extract_report(_hid_read_timeout(h, 33, 500))
+            if not rep or len(rep) < 7 or rep[2] != 0x06:
+                return None
+            r_off = rep[3] | (rep[4] << 8)
+            r_total = rep[5] | (rep[6] << 8)
+            if r_off != off or r_total <= 0 or r_total > 4096:
+                return None
+            chunk = rep[7:7 + 24]
+            need = min(24, r_total - off)
+            if len(chunk) < need:
+                return None
+            out.extend(chunk[:need])
+            off += 24
+            if off >= r_total:
+                total = r_total
+                break
+        if total is None:
+            return None
+        return bytes(out[:total])
+
+    def _poll_events(self, h, timeout_ms=120):
+        """按键测试：取一次矩阵事件队列（键盘总会有回复；旧固件没有这条命令会超时返回 None）"""
+        if not self._send_cmd(h, bytes([0x58, 0xD6, 0x08]), timeout_ms):
+            return None
+        rep = _extract_report(_hid_read_timeout(h, 33, timeout_ms))
+        if not rep or len(rep) < 4 or rep[2] != 0x07:
+            return None
+        return _parse_key_events_report(rep) or []
+
+    def _clear_events(self, h):
+        self._send_cmd(h, bytes([0x58, 0xD6, 0x09]), 200)
+
+    def run(self):
+        k32 = _hid_api()[1]
+        while not self.stop_flag:
+            h = _open_raw_hid()
+            if not h:
+                self.on_event('conn', False)
+                self._evt.wait(1.0)
+                self._evt.clear()
+                continue
+            self.on_event('conn', True)
+            self._write_len = None
+            test_active = False
+            poll_fail = 0
+            layer_fail = 0
+            layer_tick = 0
+            while not self.stop_flag:
+                self._evt.clear()
+                # 1) 回读键位表请求（优先处理）
+                try:
+                    cmd = self._cmd_q.get_nowait()
+                except queue.Empty:
+                    cmd = None
+                if cmd == 'keymap':
+                    self.on_event('keymap', self._read_keymap(h))
+                    continue
+                # 2) 按键测试模式切换
+                if self._test != test_active:
+                    test_active = self._test
+                    poll_fail = 0
+                    layer_tick = 0
+                    if test_active:
+                        self._clear_events(h)
+                # 3) 按键测试：高频轮询矩阵事件；否则每 0.35 秒查询一次当前层
+                if test_active:
+                    evs = self._poll_events(h, 120)
+                    if evs is None:
+                        poll_fail += 1
+                        if poll_fail >= 3:
+                            self._test = False
+                            test_active = False
+                            if self._request_layer(h, 250) is None:
+                                break  # 连接断开
+                            self.on_event('testfail', True)
+                            continue
+                    else:
+                        poll_fail = 0
+                        if evs:
+                            self.on_event('keys', evs)
+                    layer_tick += 1
+                    if layer_tick >= 14:
+                        layer_tick = 0
+                        layer = self._request_layer(h, 200)
+                        if layer is not None:
+                            self.on_event('layer', layer)
+                    self._evt.wait(0.032)
+                else:
+                    layer = self._request_layer(h, 250)
+                    if layer is None:
+                        layer_fail += 1
+                        if layer_fail >= 3:
+                            break
+                    else:
+                        layer_fail = 0
+                        self.on_event('layer', layer)
+                    self._evt.wait(0.35)
+            try:
+                k32.CancelIoEx(h, None)
+            except Exception:
+                pass
+            try:
+                k32.CloseHandle(h)
+            except Exception:
+                pass
+            self.on_event('conn', False)
+            if not self.stop_flag:
+                self._evt.wait(0.5)
+                self._evt.clear()
+
+
+class KBDLLHOOKSTRUCT(ctypes.Structure):
+    _fields_ = [('vkCode', wt.DWORD), ('scanCode', wt.DWORD), ('flags', wt.DWORD),
+                ('time', wt.DWORD), ('dwExtraInfo', ctypes.c_void_p)]
+
+
+# ---------------------------------------------------------------- 按键设置对话框
+class KeyDialog(object):
+    def __init__(self, parent, app, slot):
+        import tkinter as tk
+        from tkinter import ttk
+        self.tk = tk
+        self.ttk = ttk
+        self.app = app
+        self.slot = slot
+        self.result = None
+        self.capturing = False
+        self.hook = None
+        self.hook_proc = None
+        self._user32 = None
+
+        r, c = SLOT_MATRIX[slot]
+        self.win = tk.Toplevel(parent)
+        self.win.title('设置按键 — %s' % LEGENDS[slot])
+        self.win.configure(bg=BG)
+        self.win.resizable(False, False)
+        wa_l, wa_t, wa_r, wa_b = work_area(parent)
+        avail_h = max(560, wa_b - wa_t - 24)
+        w = min(840, max(600, wa_r - wa_l - 20))
+        h = min(930, avail_h)
+        self.list_rows = max(4, min(9, 9 - max(0, (930 - h) // 24)))
+        px = parent.winfo_rootx() + max(0, (parent.winfo_width() - w) // 2)
+        py = parent.winfo_rooty() + max(0, (parent.winfo_height() - h) // 2)
+        px = max(wa_l, min(px, wa_r - w))
+        py = max(wa_t, min(py, wa_b - h))
+        self.win.geometry('%dx%d+%d+%d' % (w, h, px, py))
+        self.win.transient(parent)
+        self.win.grab_set()
+        try:
+            if os.path.exists(ICON_PATH):
+                self.win.iconbitmap(ICON_PATH)
+        except Exception:
+            pass
+        self.win.protocol('WM_DELETE_WINDOW', self.on_cancel)
+        self.win.bind('<Escape>', lambda e: self.on_cancel())
+        self._build()
+        self.win.after(60, self._focus)
+
+    def _focus(self):
+        try:
+            self.win.focus_force()
+        except Exception:
+            pass
+
+    def _build(self):
+        tk = self.tk
+        slot = self.slot
+        r, c = SLOT_MATRIX[slot]
+        head = tk.Frame(self.win, bg=CARD)
+        head.pack(fill='x')
+        tk.Label(head, text='设置按键：%s' % LEGENDS[slot], bg=CARD, fg=TEXT, font=F(14, True)).pack(anchor='w', padx=20, pady=(14, 0))
+        tk.Label(head, text='矩阵 [%d,%d]  ·  当前层：%s' % (r, c, self.app.layer_name(self.app.layer)), bg=CARD, fg=MUTED,
+                 font=F(9)).pack(anchor='w', padx=20, pady=(2, 12))
+
+        body = tk.Frame(self.win, bg=BG)
+        body.pack(fill='both', expand=True, padx=16, pady=12)
+
+        cur = tk.Frame(body, bg=BG)
+        cur.pack(fill='x', pady=(0, 8))
+        tk.Label(cur, text='当前功能：', bg=BG, fg=MUTED, font=F(10)).pack(side='left')
+        code = self.app.cfg['layers'][self.app.layer][slot]
+        tk.Label(cur, text='%s  —  %s' % (kc_label(code), kc_desc(code)), bg=BG, fg=TEXT, font=F(11, True)).pack(side='left')
+
+        cap_card = tk.Frame(body, bg=CARD, highlightbackground=BORDER, highlightthickness=1)
+        cap_card.pack(fill='x', pady=(0, 10))
+        tk.Label(cap_card, text='① 直接按键盘上的键（最快）', bg=CARD, fg=TEXT, font=F(10, True)).pack(anchor='w', padx=14, pady=(10, 6))
+        self.cap_box = tk.Frame(cap_card, bg=CAP_BG, highlightbackground=CAP_BORDER, highlightthickness=2, cursor='hand2')
+        self.cap_box.pack(fill='x', padx=14, pady=(0, 12))
+        self.cap_lbl = tk.Label(self.cap_box, text='点这里，然后按下你想要的功能键', bg=CAP_BG, fg=CAP_FG,
+                                font=F(12, True), cursor='hand2', pady=14)
+        self.cap_lbl.pack(fill='x')
+        for wdg in (self.cap_box, self.cap_lbl):
+            wdg.bind('<Button-1>', lambda e: self.toggle_capture())
+
+        # 快速层级入口：把当前键设为进入某一层的键
+        lay_card = tk.Frame(body, bg=CARD, highlightbackground=PURPLE_BORDER, highlightthickness=1)
+        lay_card.pack(fill='x', pady=(0, 10))
+        tk.Label(lay_card, text='层级入口（把当前键设成进入某一层的键）', bg=CARD, fg=TEXT,
+                 font=F(10, True)).pack(anchor='w', padx=14, pady=(10, 4))
+        lrow = tk.Frame(lay_card, bg=CARD)
+        lrow.pack(fill='x', padx=14, pady=(0, 10))
+        tk.Label(lrow, text='目标层', bg=CARD, fg=MUTED, font=F(9)).pack(side='left')
+        self.target_layer_var = tk.StringVar(value='%d %s' % (2, self.app.layer_name(2)))
+        self.target_layer_box = self.ttk.Combobox(
+            lrow, textvariable=self.target_layer_var, state='readonly', width=9, font=F(10), style='XD.TCombobox',
+            values=['%d %s' % (i, self.app.layer_name(i)) for i in range(LAYERS)])
+        self.target_layer_box.pack(side='left', padx=(6, 12))
+        for text, base in [('MO 按住', 0x5220), ('TG 切换', 0x5260), ('TO 直达', 0x5200), ('OSL 单次', 0x5280)]:
+            tk.Button(lrow, text=text, font=F(9, True), relief='flat', bg=LAYER_BTN_BG, fg=LAYER_BTN_FG,
+                      activebackground=LAYER_BTN_HOVER, activeforeground=LAYER_BTN_ACTIVE_FG, padx=10, pady=5, cursor='hand2',
+                      command=lambda b=base: self.apply_layer(b)).pack(side='left', padx=(0, 6))
+        tk.Label(lay_card, text='例：Menu 设成 MO(2) → 目标层选「2 第 3 层」→ 点「MO 按住」。按住 Menu 时进入第 3 层。',
+                 bg=CARD, fg=MUTED, font=F(9)).pack(anchor='w', padx=14, pady=(0, 10))
+
+        list_card = tk.Frame(body, bg=CARD, highlightbackground=BORDER, highlightthickness=1)
+        list_card.pack(fill='both', expand=True)
+        tk.Label(list_card, text='② 或者从列表里选', bg=CARD, fg=TEXT, font=F(10, True)).pack(anchor='w', padx=14, pady=(10, 6))
+        filt = tk.Frame(list_card, bg=CARD)
+        filt.pack(fill='x', padx=14, pady=(0, 6))
+        self.cat_var = tk.StringVar(value='常用')
+        self.cat_box = self.ttk.Combobox(filt, textvariable=self.cat_var, values=CATEGORIES, state='readonly', width=10,
+                                         font=F(10), style='XD.TCombobox')
+        self.cat_box.pack(side='left')
+        self.cat_box.bind('<<ComboboxSelected>>', lambda e: self.refresh_list())
+        tk.Label(filt, text='搜索（所有分类）', bg=CARD, fg=MUTED, font=F(9)).pack(side='left', padx=(10, 4))
+        self.search_var = tk.StringVar()
+        ent = tk.Entry(filt, textvariable=self.search_var, font=F(10), relief='flat', bd=0, bg=INPUT_BG, fg=TEXT,
+                       insertbackground=ACCENT, highlightthickness=1, highlightbackground=BORDER, highlightcolor=ACCENT)
+        ent.pack(side='left', fill='x', expand=True, ipady=4)
+        self.search_var.trace_add('write', lambda *a: self.refresh_list())
+
+        lf = tk.Frame(list_card, bg=CARD)
+        lf.pack(fill='both', expand=True, padx=14, pady=(0, 10))
+        sb = self.ttk.Scrollbar(lf, orient='vertical', style='XD.Vertical.TScrollbar')
+        sb.pack(side='right', fill='y')
+        self.lb = tk.Listbox(lf, font=F(10), activestyle='none', relief='flat', highlightthickness=1,
+                             bg=INPUT_BG, fg=TEXT, highlightbackground=BORDER, highlightcolor=ACCENT,
+                             selectbackground=LIST_SELECT_BG, selectforeground=TEXT,
+                             yscrollcommand=sb.set, height=getattr(self, 'list_rows', 9), exportselection=False)
+        self.lb.pack(side='left', fill='both', expand=True)
+        sb.config(command=self.lb.yview)
+        self.lb.bind('<Double-Button-1>', lambda e: self.on_ok())
+        self.lb.bind('<<ListboxSelect>>', lambda e: self._update_preview())
+        self.preview = tk.Label(list_card, text='', bg=CARD, fg=MUTED, font=F(9), anchor='w')
+        self.preview.pack(fill='x', padx=14, pady=(0, 8))
+
+        btns = tk.Frame(body, bg=BG)
+        btns.pack(fill='x', pady=(10, 0))
+        for text, cmd in [('设为透明 ▽', lambda: self.apply(0x0001)), ('设为空 ×', lambda: self.apply(0x0000))]:
+            tk.Button(btns, text=text, font=F(10), relief='flat', bg=BTN_BG, fg=TEXT2, activebackground=BTN_HOVER,
+                      padx=12, pady=7, cursor='hand2', command=cmd).pack(side='left', padx=(0, 8))
+        tk.Button(btns, text='取消', font=F(10), relief='flat', bg=BTN_BG, fg=TEXT2, activebackground=BTN_HOVER,
+                  padx=18, pady=7, cursor='hand2', command=self.on_cancel).pack(side='right')
+        tk.Button(btns, text='确定', font=F(10, True), relief='flat', bg=ACCENT, fg='white', activebackground=ACCENT_HOVER,
+                  activeforeground='white', padx=24, pady=7, cursor='hand2', command=self.on_ok).pack(side='right', padx=(0, 8))
+
+        self.items = []
+        self.refresh_list()
+
+    def refresh_list(self):
+        cat = self.cat_var.get()
+        q = self.search_var.get().strip().lower()
+        items = []
+        for code, label, c, desc in KEYCODES:
+            if q:
+                # 输入了搜索词：忽略分类，在所有分类里查找
+                hay = ('%s %s %04x' % (label, desc, code)).lower()
+                if q not in hay:
+                    continue
+            elif cat != '全部' and c != cat:
+                continue
+            items.append((code, label, c, desc))
+        self.items = items
+        self.lb.delete(0, 'end')
+        for i, (code, label, c, desc) in enumerate(items):
+            self.lb.insert('end', '  %-10s  %s' % (label, desc))
+            try:
+                self.lb.itemconfig(i, fg=key_colors(code)[1])
+            except Exception:
+                pass
+        self.preview.config(text='', fg=MUTED)
+
+    def apply_layer(self, base):
+        """快速层级入口：base 为 0x5220(MO) / 0x5260(TG) / 0x5200(TO) / 0x5280(OSL)"""
+        try:
+            n = int(self.target_layer_var.get().split()[0])
+        except Exception:
+            n = 1
+        n = max(0, min(LAYERS - 1, n))
+        self.apply(base | (n & 0x1F))
+
+    def _update_preview(self):
+        sel = self.lb.curselection()
+        if not sel:
+            return
+        code, label, c, desc = self.items[sel[0]]
+        self.preview.config(text='已选择：%s — %s' % (label, desc), fg=TEXT2)
+
+    def on_ok(self):
+        sel = self.lb.curselection()
+        if not sel:
+            self.preview.config(text='请先点上面的框按下键盘上的键，或在列表里选一个功能。', fg=DANGER)
+            return
+        self.apply(self.items[sel[0]][0])
+
+    def on_cancel(self):
+        self.result = None
+        self.stop_capture()
+        self._destroy()
+
+    def apply(self, code):
+        self.result = code
+        self.stop_capture()
+        self._destroy()
+
+    def _destroy(self):
+        try:
+            self.win.grab_release()
+        except Exception:
+            pass
+        try:
+            self.win.destroy()
+        except Exception:
+            pass
+
+    # ---- 键盘捕获（低级键盘钩子）
+    def toggle_capture(self):
+        if self.capturing:
+            self.stop_capture()
+            self._cap_idle()
+            return
+        if self._install_hook():
+            self.capturing = True
+            self.cap_box.config(bg=CAP_ACTIVE_BG)
+            self.cap_lbl.config(text='请按下你想要的功能键…（再点这里可取消）', bg=CAP_ACTIVE_BG, fg=CAP_ACTIVE_FG)
+
+    def _cap_idle(self):
+        self.cap_box.config(bg=CAP_BG)
+        self.cap_lbl.config(text='点这里，然后按下你想要的功能键', bg=CAP_BG, fg=CAP_FG)
+
+    def _install_hook(self):
+        try:
+            user32 = ctypes.WinDLL('user32', use_last_error=True)
+            user32.SetWindowsHookExW.restype = ctypes.c_void_p
+            user32.SetWindowsHookExW.argtypes = [ctypes.c_int, ctypes.c_void_p, ctypes.c_void_p, wt.DWORD]
+            user32.CallNextHookEx.restype = ctypes.c_ssize_t
+            user32.CallNextHookEx.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_size_t, ctypes.c_ssize_t]
+            user32.UnhookWindowsHookEx.argtypes = [ctypes.c_void_p]
+            self._user32 = user32
+            HOOKPROC = ctypes.WINFUNCTYPE(ctypes.c_ssize_t, ctypes.c_int, ctypes.c_size_t, ctypes.c_ssize_t)
+            self.hook_proc = HOOKPROC(self._hook_cb)
+            self.hook = user32.SetWindowsHookExW(13, ctypes.cast(self.hook_proc, ctypes.c_void_p), None, 0)
+            if not self.hook:
+                self.cap_lbl.config(text='无法启用按键捕获，请从下面列表选择', bg=DANGER_BG, fg=DANGER)
+                return False
+            return True
+        except Exception as e:
+            self.cap_lbl.config(text='无法启用按键捕获：%s' % e, bg=DANGER_BG, fg=DANGER)
+            return False
+
+    def _hook_cb(self, ncode, wparam, lparam):
+        if ncode == 0 and wparam in (0x0100, 0x0104):
+            try:
+                kb = ctypes.cast(lparam, ctypes.POINTER(KBDLLHOOKSTRUCT)).contents
+                vk = int(kb.vkCode)
+            except Exception:
+                vk = -1
+            try:
+                self.win.after(0, self._captured, vk)
+            except Exception:
+                pass
+            return 1
+        try:
+            return self._user32.CallNextHookEx(None, ncode, wparam, lparam)
+        except Exception:
+            return 0
+
+    def _captured(self, vk):
+        if not self.capturing:
+            return
+        self.stop_capture()
+        try:
+            if not self.win.winfo_exists():
+                return
+        except Exception:
+            return
+        code = VK_TO_QMK.get(vk)
+        if code is None:
+            self._cap_idle()
+            self.cap_lbl.config(text='这个键无法识别（VK 0x%02X），请从下面列表选择' % (vk & 0xFF), bg=DANGER_BG, fg=DANGER)
+            return
+        self.apply(code)
+
+    def stop_capture(self):
+        self.capturing = False
+        if self.hook:
+            try:
+                self._user32.UnhookWindowsHookEx(self.hook)
+            except Exception:
+                pass
+            self.hook = None
+
+
+# ---------------------------------------------------------------- 重命名层级对话框
+class RenameDialog(object):
+    """与主界面风格一致的改名弹窗：返回新名称字符串（留空则用默认名），取消返回 None"""
+
+    def __init__(self, parent, layer_index, current_name, default_name):
+        import tkinter as tk
+        self.tk = tk
+        self.result = None
+        self.default_name = default_name
+        w = tk.Toplevel(parent)
+        self.win = w
+        w.withdraw()
+        w.title('重命名层级')
+        w.configure(bg=CARD)
+        w.resizable(False, False)
+        w.transient(parent)
+        try:
+            if os.path.exists(ICON_PATH):
+                w.iconbitmap(ICON_PATH)
+        except Exception:
+            pass
+
+        head = tk.Frame(w, bg=CARD)
+        head.pack(fill='x', padx=22, pady=(18, 0))
+        tk.Label(head, text='重命名层级', bg=CARD, fg=TEXT, font=F(14, True)).pack(anchor='w')
+        tk.Label(head, text='第 %d 层 · 当前名称「%s」' % (layer_index + 1, current_name), bg=CARD, fg=MUTED,
+                 font=F(9)).pack(anchor='w', pady=(2, 0))
+
+        body = tk.Frame(w, bg=CARD)
+        body.pack(fill='x', padx=22, pady=(14, 0))
+        top = tk.Frame(body, bg=CARD)
+        top.pack(fill='x')
+        tk.Label(top, text='新名称', bg=CARD, fg=MUTED, font=F(9)).pack(side='left')
+        self.count_lbl = tk.Label(top, text='', bg=CARD, fg=MUTED, font=F(9))
+        self.count_lbl.pack(side='right')
+
+        self.var = tk.StringVar(value=current_name)
+        self.var.trace_add('write', lambda *a: self._on_change())
+        self.entry = tk.Entry(body, textvariable=self.var, font=F(11), relief='flat', bd=0,
+                              bg=INPUT_BG, fg=TEXT, insertbackground=ACCENT,
+                              highlightthickness=2, highlightbackground=BORDER, highlightcolor=ACCENT,
+                              width=26)
+        self.entry.pack(fill='x', ipady=7, pady=(6, 0))
+        self.hint = tk.Label(body, text='最多 12 个字；留空则用默认名称「%s」' % default_name, bg=CARD, fg=MUTED,
+                             font=F(9), anchor='w', justify='left')
+        self.hint.pack(fill='x', pady=(6, 0))
+
+        tk.Frame(w, bg=BORDER, height=1).pack(fill='x', pady=(16, 0))
+        bar = tk.Frame(w, bg=CARD)
+        bar.pack(fill='x', padx=22, pady=14)
+        tk.Button(bar, text='取消', font=F(10), relief='flat', bg=BTN_BG, fg=TEXT2,
+                  activebackground=BTN_HOVER, padx=20, pady=7, cursor='hand2', command=self.on_cancel).pack(side='right')
+        tk.Button(bar, text='确定', font=F(10, True), relief='flat', bg=ACCENT, fg='white',
+                  activebackground=ACCENT_HOVER, activeforeground='white', padx=26, pady=7, cursor='hand2',
+                  command=self.on_ok).pack(side='right', padx=(0, 10))
+
+        w.protocol('WM_DELETE_WINDOW', self.on_cancel)
+        w.bind('<Escape>', lambda e: self.on_cancel())
+        w.bind('<Return>', lambda e: self.on_ok())
+
+        self._on_change()
+        w.update_idletasks()
+        W = max(480, w.winfo_reqwidth())
+        H = w.winfo_reqheight()
+        px = parent.winfo_rootx() + max(0, (parent.winfo_width() - W) // 2)
+        py = parent.winfo_rooty() + max(0, (parent.winfo_height() - H) // 2)
+        wa_l, wa_t, wa_r, wa_b = work_area(parent)
+        px = max(wa_l, min(px, wa_r - W))
+        py = max(wa_t, min(py, wa_b - H))
+        w.geometry('%dx%d+%d+%d' % (W, H, px, py))
+        w.deiconify()
+        w.grab_set()
+        w.after(60, self._focus)
+
+    def _focus(self):
+        try:
+            self.win.focus_force()
+            self.entry.focus_set()
+            self.entry.selection_range(0, 'end')
+            self.entry.icursor('end')
+        except Exception:
+            pass
+
+    def _on_change(self):
+        n = len(self.var.get().strip())
+        self.count_lbl.config(text='%d / 12' % n, fg=DANGER if n > 12 else MUTED)
+
+    def on_ok(self):
+        s = self.var.get().strip().replace('\n', ' ').replace('\r', ' ')
+        if len(s) > 12:
+            self.hint.config(text='名字最多 12 个字，现在是 %d 个。' % len(s), fg=DANGER)
+            return
+        self.result = s if s else self.default_name
+        self._destroy()
+
+    def on_cancel(self):
+        self.result = None
+        self._destroy()
+
+    def _destroy(self):
+        try:
+            self.win.grab_release()
+        except Exception:
+            pass
+        try:
+            self.win.destroy()
+        except Exception:
+            pass
+
+
+class LayerCheckDialog(object):
+    """烧录前的层入口检查结果，返回 'fix'（自动修复并继续）/ 'continue'（忽略提示继续）/ 'cancel'"""
+
+    def __init__(self, parent, trapped, unreachable, fixes_available):
+        import tkinter as tk
+        self.tk = tk
+        self.result = 'cancel'
+        w = tk.Toplevel(parent)
+        self.win = w
+        w.withdraw()
+        w.title('烧录前检查：层级入口')
+        w.configure(bg=CARD)
+        w.resizable(False, False)
+        w.transient(parent)
+        try:
+            if os.path.exists(ICON_PATH):
+                w.iconbitmap(ICON_PATH)
+        except Exception:
+            pass
+
+        head = tk.Frame(w, bg=CARD)
+        head.pack(fill='x', padx=22, pady=(18, 0))
+        if trapped:
+            tk.Label(head, text='这里进去可能出不来', bg=CARD, fg=DANGER, font=F(14, True)).pack(anchor='w')
+            tk.Label(head, text='烧录前检查到下面的层级入口会把你困在别的层里，建议先修复再烧录：',
+                     bg=CARD, fg=MUTED, font=F(9)).pack(anchor='w', pady=(2, 0))
+        else:
+            tk.Label(head, text='有些层进不去', bg=CARD, fg=AMBER, font=F(14, True)).pack(anchor='w')
+            tk.Label(head, text='下面这些层已经设了键位，但没有任何键能进入它们：',
+                     bg=CARD, fg=MUTED, font=F(9)).pack(anchor='w', pady=(2, 0))
+
+        body = tk.Frame(w, bg=CARD)
+        body.pack(fill='x', padx=22, pady=(12, 0))
+        if trapped:
+            box = tk.Frame(body, bg=DANGER_BG, highlightbackground=DANGER_BORDER, highlightthickness=1)
+            box.pack(fill='x', pady=(0, 10))
+            for t in trapped:
+                for i, r in enumerate(t['reasons']):
+                    tk.Label(box, text=('• ' if i == 0 else '   ') + r, bg=DANGER_BG, fg=DANGER_FG, font=F(9),
+                             anchor='w', justify='left', wraplength=580).pack(fill='x', padx=12,
+                                                                              pady=(9 if i == 0 else 2, 9 if i == len(t['reasons']) - 1 else 2))
+        if unreachable:
+            box = tk.Frame(body, bg=WARN_BG, highlightbackground=WARN_BORDER, highlightthickness=1)
+            box.pack(fill='x', pady=(0, 10))
+            for u in unreachable:
+                tk.Label(box, text='• ' + u['message'], bg=WARN_BG, fg=WARN_FG, font=F(9),
+                         anchor='w', justify='left', wraplength=580).pack(fill='x', padx=12, pady=(9, 9))
+            if trapped:
+                tk.Label(body, text='（进不去的层不影响正常使用，可稍后在某个键上设 TG 或 MO 键进入）',
+                         bg=CARD, fg=MUTED, font=F(9)).pack(anchor='w', pady=(0, 6))
+
+        if trapped and not fixes_available:
+            tk.Label(body, text='这种情况没法自动修复，请返回后在该层给一个空闲键设「TO(0) 直达基础层」。',
+                     bg=CARD, fg=TEXT2, font=F(9), anchor='w', justify='left', wraplength=580).pack(fill='x', pady=(0, 6))
+
+        tk.Frame(w, bg=BORDER, height=1).pack(fill='x', pady=(14, 0))
+        bar = tk.Frame(w, bg=CARD)
+        bar.pack(fill='x', padx=22, pady=14)
+        if trapped:
+            if fixes_available:
+                tk.Button(bar, text='自动修复并烧录', font=F(10, True), relief='flat', bg=ACCENT, fg='white',
+                          activebackground=ACCENT_HOVER, activeforeground='white', padx=20, pady=7, cursor='hand2',
+                          command=lambda: self._close('fix')).pack(side='right')
+                tk.Button(bar, text='返回修改', font=F(10), relief='flat', bg=BTN_BG, fg=TEXT2,
+                          activebackground=BTN_HOVER, padx=20, pady=7, cursor='hand2',
+                          command=lambda: self._close('cancel')).pack(side='right', padx=(0, 10))
+            else:
+                tk.Button(bar, text='返回修改', font=F(10, True), relief='flat', bg=ACCENT, fg='white',
+                          activebackground=ACCENT_HOVER, activeforeground='white', padx=24, pady=7, cursor='hand2',
+                          command=lambda: self._close('cancel')).pack(side='right')
+        else:
+            tk.Button(bar, text='仍然烧录', font=F(10, True), relief='flat', bg=ACCENT, fg='white',
+                      activebackground=ACCENT_HOVER, activeforeground='white', padx=20, pady=7, cursor='hand2',
+                      command=lambda: self._close('continue')).pack(side='right')
+            tk.Button(bar, text='返回修改', font=F(10), relief='flat', bg=BTN_BG, fg=TEXT2,
+                      activebackground=BTN_HOVER, padx=20, pady=7, cursor='hand2',
+                      command=lambda: self._close('cancel')).pack(side='right', padx=(0, 10))
+
+        w.protocol('WM_DELETE_WINDOW', lambda: self._close('cancel'))
+        w.bind('<Escape>', lambda e: self._close('cancel'))
+
+        w.update_idletasks()
+        W = max(640, w.winfo_reqwidth())
+        H = w.winfo_reqheight()
+        wa_l, wa_t, wa_r, wa_b = work_area(parent)
+        W = min(W, max(360, wa_r - wa_l - 20))
+        H = min(H, max(240, wa_b - wa_t - 20))
+        px = parent.winfo_rootx() + max(0, (parent.winfo_width() - W) // 2)
+        py = parent.winfo_rooty() + max(0, (parent.winfo_height() - H) // 2)
+        px = max(wa_l, min(px, wa_r - W))
+        py = max(wa_t, min(py, wa_b - H))
+        w.geometry('%dx%d+%d+%d' % (W, H, px, py))
+        w.deiconify()
+        w.grab_set()
+        w.after(60, self._focus)
+
+    def _focus(self):
+        try:
+            self.win.focus_force()
+        except Exception:
+            pass
+
+    def _close(self, result):
+        self.result = result
+        try:
+            self.win.grab_release()
+        except Exception:
+            pass
+        try:
+            self.win.destroy()
+        except Exception:
+            pass
+
+
+# ---------------------------------------------------------------- 主窗口
+class App(object):
+    def __init__(self, root):
+        import tkinter as tk
+        from tkinter import ttk
+        self.tk = tk
+        self.ttk = ttk
+        self.root = root
+        self.q = queue.Queue()
+        self.busy = False
+        self.stop_flag = False
+        self.selected_slot = None
+        self.hover_slot = None
+        self.key_rects = []
+        self.device_state = 'none'
+        self._dfu_dlg = None
+        self._dfu_cancel = None
+        self._dialog_open = False
+        self.kb_layer = None
+        self.last_kb_layer = None
+        self.layer_sync = None
+        self.theme = system_theme()
+        apply_theme(self.theme)
+        self._theme_job = None
+        self.test_mode = False
+        self.pressed_coords = set()
+        self.last_pressed_info = None
+        self._reading_cfg = False
+
+        self.base_img = load_base()
+        self.cfg = self._load_config()
+        self.flash_snapshot = load_flash_snapshot()
+        self.ui_state = self._load_ui_state()
+        self.help_open = bool(self.ui_state.get('help_open', False))
+        self.layer = 0
+        saved_layer = self.ui_state.get('layer')
+        if isinstance(saved_layer, int) and not isinstance(saved_layer, bool) and 0 <= saved_layer < LAYERS:
+            self.layer = saved_layer
+
+        root.title('XD60 键盘配置器')
+        setup_ttk(root)
+        self._apply_window_geometry()
+        root.configure(bg=BG)
+        self._build_ui()
+        self.apply_config_to_ui()
+        self.refresh_sync_status()
+        self.update_device(usb_status())
+        self.start_monitor()
+        self.layer_sync = LayerSync(self._hid_event_from_thread)
+        self.layer_sync.start()
+        self.root.after(80, self._pump)
+        self._theme_job = self.root.after(1200, self._watch_theme)
+        root.protocol('WM_DELETE_WINDOW', self.on_close)
+
+    def _load_ui_state(self):
+        data = load_json_file(UI_STATE_PATH)
+        return data if isinstance(data, dict) else {}
+
+    def _apply_window_geometry(self):
+        """按屏幕可用区域自适应窗口大小，并恢复上次的位置（超出屏幕则拉回可见范围）"""
+        root = self.root
+        wa_l, wa_t, wa_r, wa_b = work_area(root)
+        W, H = wa_r - wa_l, wa_b - wa_t
+        avail_h = max(420, H - 28)          # 给标题栏留空间
+        min_w = min(1120, W)
+        min_h = min(740, avail_h)
+        def_w, def_h = min(1280, W), min(900, avail_h)
+
+        m = GEOM_RE.match(self.ui_state.get('geometry') or '')
+        if m:
+            w = max(min_w, min(int(m.group(1)), W))
+            h = max(min_h, min(int(m.group(2)), avail_h))
+            x = max(wa_l, min(int(m.group(3)), wa_r - w))
+            y = max(wa_t, min(int(m.group(4)), wa_b - h))
+        else:
+            w, h = def_w, def_h
+            x = wa_l + (W - w) // 2
+            y = wa_t + (H - h) // 2
+        root.minsize(min_w, min_h)
+        root.geometry('%dx%d+%d+%d' % (w, h, x, y))
+        if self.ui_state.get('zoomed'):
+            try:
+                root.state('zoomed')
+            except Exception:
+                pass
+
+    def _save_ui_state(self):
+        st = {}
+        try:
+            zoomed = (self.root.state() == 'zoomed')
+        except Exception:
+            zoomed = False
+        if zoomed:
+            st['zoomed'] = True
+            if isinstance(self.ui_state.get('geometry'), str):
+                st['geometry'] = self.ui_state['geometry']
+        else:
+            try:
+                st['geometry'] = self.root.geometry()
+            except Exception:
+                pass
+        st['layer'] = int(self.layer)
+        st['help_open'] = bool(getattr(self, 'help_open', False))
+        self.ui_state = st
+        save_json_file(UI_STATE_PATH, st)
+
+    # ---- 跟随系统深浅色
+    def _watch_theme(self):
+        self._theme_job = None
+        if self.stop_flag:
+            return
+        try:
+            want = system_theme()
+            if want != self.theme and not self.busy and not self._dialog_open and not self.test_mode:
+                self.set_theme(want)
+        except Exception:
+            pass
+        try:
+            self._theme_job = self.root.after(1500, self._watch_theme)
+        except Exception:
+            pass
+
+    def set_theme(self, name):
+        if name == self.theme:
+            return
+        self.theme = name
+        apply_theme(name)
+        self._rebuild_ui()
+
+    def _rebuild_ui(self):
+        """切换深浅色后按新配色重建界面，保留配置、当前层和选中的键"""
+        root = self.root
+        setup_ttk(root)
+        for w in list(root.winfo_children()):
+            try:
+                w.destroy()
+            except Exception:
+                pass
+        root.configure(bg=BG)
+        self._build_ui()
+        self.layout_var.set(dict(LAYOUT_NAMES).get(self.cfg['layout'], LAYOUT_NAMES[0][1]))
+        self.refresh_tabs()
+        self.redraw()
+        self.refresh_info()
+        self.refresh_sync_status()
+        self.update_device(self.device_state)
+
+    # ---- 配置读写
+    def _load_config(self):
+        try:
+            if os.path.exists(CONFIG_PATH):
+                with open(CONFIG_PATH, 'r', encoding='utf-8') as f:
+                    cfg = normalize_config(json.load(f))
+                if cfg:
+                    return cfg
+        except Exception:
+            pass
+        cfg = default_config()
+        try:
+            self._write_config(cfg)
+        except Exception:
+            pass
+        return cfg
+
+    @staticmethod
+    def _write_config(cfg):
+        with open(CONFIG_PATH, 'w', encoding='utf-8') as f:
+            json.dump(cfg, f, ensure_ascii=False, indent=1)
+
+    def save_config(self):
+        try:
+            self._write_config(self.cfg)
+        except Exception as e:
+            try:
+                self.flash_note.config(text='保存配置失败：%s' % e)
+            except Exception:
+                pass
+        self.refresh_sync_status()
+
+    def refresh_sync_status(self):
+        """刷新「有没有改动还没烧录进键盘」的提示"""
+        lbl = getattr(self, 'sync_lbl', None)
+        if lbl is None:
+            return
+        try:
+            n = sync_diff_count(self.cfg, self.flash_snapshot)
+            if n is None:
+                lbl.config(text='尚未记录烧录状态 · 烧录一次后开始跟踪', fg=MUTED)
+            elif n == 0:
+                ts = self.flash_snapshot.get('time') or 0
+                if ts:
+                    lbl.config(text='✓ 键盘已是最新（%s 烧录）' % time.strftime('%m-%d %H:%M', time.localtime(ts)), fg=GREEN)
+                else:
+                    lbl.config(text='✓ 键盘已是最新固件', fg=GREEN)
+            else:
+                lbl.config(text='● 有 %d 处改动还没烧录到键盘' % n, fg=AMBER)
+        except Exception:
+            pass
+
+    # ---- 界面搭建
+    def _build_ui(self):
+        tk, ttk = self.tk, self.ttk
+        root = self.root
+
+        header = tk.Frame(root, bg=CARD)
+        header.pack(fill='x')
+        left = tk.Frame(header, bg=CARD)
+        left.pack(side='left', padx=20, pady=12)
+        tk.Label(left, text='XD60 键盘配置器', bg=CARD, fg=TEXT, font=F(15, True)).pack(anchor='w')
+        tk.Label(left, text='点一下键位  →  按下想要的新功能键  →  点「烧录到键盘」', bg=CARD, fg=MUTED, font=F(9)).pack(anchor='w', pady=(2, 0))
+        # 配置工具收进「更多」菜单，降低误点「恢复默认」的风险
+        self.more_btn = tk.Menubutton(header, text='更多 ▾', font=F(9, True), bg=CARD, fg=TEXT2, activebackground=BTN_BG,
+                                      activeforeground=TEXT, relief='flat', bd=0, highlightthickness=0,
+                                      padx=10, pady=6, cursor='hand2')
+        self.more_menu = tk.Menu(self.more_btn, tearoff=0, bg=CARD, fg=TEXT, activebackground=ACCENT,
+                                 activeforeground='white', font=F(10), bd=1, relief='flat', activeborderwidth=0)
+        self.more_menu.add_command(label='导出配置…', command=self.on_export)
+        self.more_menu.add_command(label='导入配置…', command=self.on_import)
+        self.more_menu.add_command(label='从键盘读回配置…', command=self.on_read_keyboard)
+        self.more_menu.add_separator()
+        self.more_menu.add_command(label='恢复默认键位…', command=self.on_reset)
+        self.more_btn.config(menu=self.more_menu)
+        self.more_btn.pack(side='right', padx=(0, 14))
+        self.test_btn = tk.Button(header, text='按键测试', font=F(9, True), bg=CARD, fg=TEXT2,
+                                  activebackground=BTN_BG, activeforeground=TEXT, relief='flat', bd=0,
+                                  highlightthickness=0, padx=10, pady=6, cursor='hand2', command=self.on_toggle_test)
+        self.test_btn.pack(side='right', padx=(0, 4))
+        self.dev_lbl = tk.Label(header, text='● 正在检测键盘…', bg=CARD, fg=MUTED, font=F(10))
+        self.dev_lbl.pack(side='right', padx=(10, 8))
+        self._style_test_btn()
+        tk.Frame(root, bg=BORDER, height=1).pack(fill='x')
+
+        bar = tk.Frame(root, bg=BG)
+        bar.pack(fill='x', padx=16, pady=(12, 6))
+        tk.Label(bar, text='配列', bg=BG, fg=TEXT, font=F(10, True)).pack(side='left')
+        self.layout_var = tk.StringVar()
+        self.layout_box = ttk.Combobox(bar, textvariable=self.layout_var, values=[n for _, n in LAYOUT_NAMES],
+                                       state='readonly', width=21, font=F(10), style='XD.TCombobox')
+        self.layout_box.pack(side='left', padx=(8, 14))
+        self.layout_box.bind('<<ComboboxSelected>>', self.on_layout_selected)
+        tk.Label(bar, text='层级', bg=BG, fg=TEXT, font=F(10, True)).pack(side='left')
+        self.tabs_frame = tk.Frame(bar, bg=BG)
+        self.tabs_frame.pack(side='left', padx=(8, 0))
+        self.tab_btns = []
+        for i in range(LAYERS):
+            b = tk.Button(self.tabs_frame, text=self.tab_text(i), font=F(9, True), relief='flat', bd=0,
+                          padx=6, pady=7, cursor='hand2', command=lambda i=i: self.set_layer(i))
+            b.pack(side='left', padx=2)
+            b.bind('<Double-Button-1>', lambda e, i=i: self.rename_layer(i))
+            self.tab_btns.append(b)
+
+        main = tk.Frame(root, bg=BG)
+        main.pack(fill='both', expand=True, padx=16, pady=(0, 12))
+
+        right = tk.Frame(main, bg=BG, width=330)
+        right.pack(side='right', fill='y', padx=(14, 0))
+        right.pack_propagate(False)
+
+        bottom = tk.Frame(right, bg=BG)
+        bottom.pack(side='bottom', fill='x')
+        self.flash_btn = tk.Button(bottom, text='烧录到键盘', bg=ACCENT, fg='white', activebackground=ACCENT_HOVER,
+                                   activeforeground='white', font=F(13, True), relief='flat', bd=0, pady=7,
+                                   cursor='hand2', command=self.on_flash, disabledforeground=DISABLED_FG)
+        self.flash_btn.pack(fill='x')
+        self.sync_lbl = tk.Label(bottom, text='', bg=BG, fg=MUTED, font=F(9, True))
+        self.sync_lbl.pack(pady=(4, 0))
+        self.flash_note = tk.Label(bottom, text='配置会自动保存 · 烧录前请先接好键盘', bg=BG, fg=MUTED, font=F(9))
+        self.flash_note.pack(pady=(2, 3))
+
+        # 上层卡片区可纵向滚动（窗口矮或展开「怎么用」时自动出现滚动条），烧录按钮始终固定在最下面
+        self.right_area = tk.Frame(right, bg=BG)
+        self.right_area.pack(side='top', fill='both', expand=True)
+        self.right_area.grid_rowconfigure(0, weight=1)
+        self.right_area.grid_columnconfigure(0, weight=1)
+        self.right_canvas = tk.Canvas(self.right_area, bg=BG, highlightthickness=0, bd=0, width=300)
+        self.right_canvas.grid(row=0, column=0, sticky='nsew')
+        self.right_inner = tk.Frame(self.right_canvas, bg=BG)
+        self._right_win = self.right_canvas.create_window((0, 0), window=self.right_inner, anchor='nw')
+        self.right_sb = ttk.Scrollbar(self.right_area, orient='vertical', style='XD.Vertical.TScrollbar',
+                                      command=self.right_canvas.yview)
+        self._sb_shown = False
+        self.right_inner.bind('<Configure>', lambda e: self.root.after_idle(self._update_scrollbar))
+        self.right_canvas.bind('<Configure>', self._on_right_canvas_configure)
+
+        self._build_help_card(self.right_inner)
+
+        c = self._card(self.right_inner, '当前选中的键')
+        self.sel_title = tk.Label(c, text='还没有选择键位', bg=CARD, fg=TEXT, font=F(11, True), anchor='w',
+                                  justify='left', wraplength=285)
+        self.sel_title.pack(fill='x')
+        self.sel_desc = tk.Label(c, text='点击左边键盘上的任意一个键，就可以修改它的功能。', bg=CARD, fg=MUTED,
+                                 font=F(9), anchor='w', justify='left', wraplength=285)
+        self._sel_desc_shown = False
+
+        c = self._card(self.right_inner, '层级')
+        self.layer_desc = tk.Label(c, text='', bg=CARD, fg=TEXT2, font=F(9), anchor='w', justify='left', wraplength=285)
+        self.layer_desc.pack(fill='x')
+        row = tk.Frame(c, bg=CARD)
+        row.pack(fill='x', pady=(6, 0))
+        self.btn_copy = tk.Button(row, text='复制上一层', font=F(9), relief='flat', bg=BTN_BG, fg=TEXT2,
+                                  activebackground=BTN_HOVER, padx=8, pady=4, cursor='hand2', command=self.on_copy_prev)
+        self.btn_copy.pack(side='left')
+        self.btn_clear = tk.Button(row, text='清空', font=F(9), relief='flat', bg=BTN_BG, fg=TEXT2,
+                                   activebackground=BTN_HOVER, padx=8, pady=3, cursor='hand2', command=self.on_clear_layer)
+        self.btn_clear.pack(side='left', padx=(6, 0))
+        self.btn_rename = tk.Button(row, text='改名', font=F(9), relief='flat', bg=BTN_BG, fg=TEXT2,
+                                    activebackground=BTN_HOVER, padx=8, pady=3, cursor='hand2', command=self.on_rename_layer)
+        self.btn_rename.pack(side='left', padx=(6, 0))
+
+        left_card = tk.Frame(main, bg=CARD, highlightbackground=BORDER, highlightthickness=1)
+        left_card.pack(side='left', fill='both', expand=True)
+        self.canvas = tk.Canvas(left_card, bg=CARD, highlightthickness=0, bd=0)
+        self.canvas.pack(fill='both', expand=True)
+        self.canvas.bind('<Configure>', lambda e: self.redraw())
+        self.canvas.bind('<Motion>', self.on_motion)
+        self.canvas.bind('<Leave>', self.on_leave)
+        self.canvas.bind('<Button-1>', self.on_click)
+        self._apply_help_state()
+        try:
+            self.root.bind_all('<MouseWheel>', self._on_mousewheel)
+        except Exception:
+            pass
+
+    # ---- 右侧「怎么用」折叠卡片与滚动
+    def _build_help_card(self, parent):
+        tk = self.tk
+        outer = tk.Frame(parent, bg=CARD, highlightbackground=BORDER, highlightthickness=1)
+        outer.pack(fill='x', pady=(0, 4))
+        head = tk.Frame(outer, bg=CARD, cursor='hand2')
+        head.pack(fill='x')
+        self.help_title = tk.Label(head, text='怎么用', bg=CARD, fg=MUTED, font=F(9, True), cursor='hand2')
+        self.help_title.pack(side='left', padx=(14, 0), pady=(4, 3))
+        self.help_arrow = tk.Label(head, text='', bg=CARD, fg=ACCENT, font=F(9, True), cursor='hand2')
+        self.help_arrow.pack(side='right', padx=(0, 12), pady=(4, 3))
+        self.help_body = tk.Frame(outer, bg=CARD)
+        lines = [
+            '① 选配列和层级，点一个键',
+            '② 按下新功能键或从列表选',
+            '③ 点「烧录到键盘」进 DFU',
+            '④ 绿=已烧录 黄=有改动未烧录',
+        ]
+        for line in lines:
+            tk.Label(self.help_body, text=line, bg=CARD, fg=TEXT2, font=F(9), anchor='w', justify='left',
+                     wraplength=288).pack(fill='x', pady=1)
+        for wdg in (head, self.help_title, self.help_arrow):
+            wdg.bind('<Button-1>', lambda e: self.toggle_help())
+
+    def _apply_help_state(self):
+        if not hasattr(self, 'help_body'):
+            return
+        if getattr(self, 'help_open', False):
+            self.help_arrow.config(text='收起 ▴')
+            self.help_body.pack(fill='x', padx=14, pady=(0, 6))
+        else:
+            self.help_arrow.config(text='展开 ▾')
+            self.help_body.pack_forget()
+        try:
+            self.root.after_idle(self._update_scrollbar)
+        except Exception:
+            pass
+
+    def toggle_help(self):
+        self.help_open = not getattr(self, 'help_open', False)
+        self._apply_help_state()
+        try:
+            self.ui_state['help_open'] = self.help_open
+            save_json_file(UI_STATE_PATH, self.ui_state)
+        except Exception:
+            pass
+
+    def _on_right_canvas_configure(self, e):
+        try:
+            self.right_canvas.itemconfigure(self._right_win, width=e.width)
+            self.root.after_idle(self._update_scrollbar)
+        except Exception:
+            pass
+
+    def _update_scrollbar(self):
+        try:
+            if not hasattr(self, 'right_canvas') or not self.right_canvas.winfo_exists():
+                return
+            w = max(1, self.right_canvas.winfo_width())
+            h = max(1, self.right_canvas.winfo_height())
+            ih = self.right_inner.winfo_reqheight()
+            self.right_canvas.configure(scrollregion=(0, 0, w, max(h, ih)))
+            need = ih > h + 1
+            if need != self._sb_shown:
+                self._sb_shown = need
+                if need:
+                    self.right_sb.grid(row=0, column=1, sticky='ns')
+                else:
+                    self.right_sb.grid_remove()
+                    self.right_canvas.yview_moveto(0)
+        except Exception:
+            pass
+
+    def _on_mousewheel(self, e):
+        try:
+            if not getattr(self, '_sb_shown', False):
+                return
+            w = self.root.winfo_containing(e.x_root, e.y_root)
+            p = w
+            inside = False
+            while p is not None:
+                if p is self.right_canvas or p is self.right_inner:
+                    inside = True
+                    break
+                p = getattr(p, 'master', None)
+            if not inside:
+                return
+            delta = -1 if getattr(e, 'delta', 0) > 0 else 1
+            self.right_canvas.yview_scroll(delta * 2, 'units')
+        except Exception:
+            pass
+
+    def _card(self, parent, title):
+        tk = self.tk
+        outer = tk.Frame(parent, bg=CARD, highlightbackground=BORDER, highlightthickness=1)
+        outer.pack(fill='x', pady=(0, 4))
+        tk.Label(outer, text=title, bg=CARD, fg=MUTED, font=F(9, True)).pack(anchor='w', padx=14, pady=(5, 0))
+        inner = tk.Frame(outer, bg=CARD)
+        inner.pack(fill='x', padx=14, pady=(2, 6))
+        return inner
+
+    # ---- 界面刷新
+    def layer_name(self, i):
+        names = self.cfg.get('layer_names') or DEFAULT_LAYER_NAMES
+        if 0 <= i < len(names) and names[i]:
+            return names[i]
+        return DEFAULT_LAYER_NAMES[i]
+
+    def tab_text(self, i):
+        nm = self.layer_name(i)
+        if len(nm) > 5:
+            nm = nm[:4] + '…'
+        return '%d %s' % (i, nm)
+
+    def refresh_tabs(self):
+        for i, b in enumerate(self.tab_btns):
+            b.config(text=self.tab_text(i))
+            if i == self.layer:
+                b.config(bg=ACCENT, fg='white', activebackground=ACCENT, activeforeground='white')
+            else:
+                b.config(bg=TAB_OFF_BG, fg=TAB_OFF_FG, activebackground=TAB_OFF_HOVER, activeforeground=TEXT)
+
+    def refresh_info(self):
+        i = self.layer
+        nm = self.layer_name(i)
+        if i == 0:
+            d = '当前是「%s」：平时直接使用的键位。' % nm
+        elif i == 1:
+            d = '当前是「%s」：按住 Fn（空格右侧 MO(1) 键）时生效。' % nm
+        else:
+            d = '当前是「%s」（第 %d 层）。在某个键上设 MO(%d) / TG(%d) / TO(%d) 可进入。' % (nm, i + 1, i, i, i)
+        self.layer_desc.config(text=d)
+        if i == 0:
+            self.btn_copy.config(state='disabled', text='不可复制')
+        else:
+            self.btn_copy.config(state='normal', text='复制上一层')
+        if self.selected_slot is None:
+            self.sel_title.config(text='还没有选择键位')
+            self._show_sel_desc(False)
+        else:
+            slot = self.selected_slot
+            code = self.cfg['layers'][self.layer][slot]
+            r, c = SLOT_MATRIX[slot]
+            self.sel_title.config(text='%s 键 · 矩阵 [%d,%d]' % (LEGENDS[slot], r, c))
+            self.sel_desc.config(text='当前：%s（%s）' % (kc_label(code), kc_desc(code)))
+            self._show_sel_desc(True)
+
+    def _show_sel_desc(self, show):
+        if show and not self._sel_desc_shown:
+            self.sel_desc.pack(fill='x', pady=(3, 0))
+            self._sel_desc_shown = True
+        elif not show and self._sel_desc_shown:
+            self.sel_desc.pack_forget()
+            self._sel_desc_shown = False
+
+    def apply_config_to_ui(self):
+        name = dict(LAYOUT_NAMES).get(self.cfg['layout'], LAYOUT_NAMES[0][1])
+        self.layout_var.set(name)
+        self.selected_slot = None
+        self.refresh_tabs()
+        self.redraw()
+        self.refresh_info()
+
+    # ---- 键盘绘制
+    def _round_rect(self, x1, y1, x2, y2, r, **kw):
+        pts = [x1 + r, y1, x2 - r, y1, x2, y1, x2, y1 + r, x2, y2 - r, x2, y2,
+               x2 - r, y2, x1 + r, y2, x1, y2, x1, y2 - r, x1, y1 + r, x1, y1]
+        return self.canvas.create_polygon(pts, smooth=True, splinesteps=10, **kw)
+
+    def redraw(self):
+        c = self.canvas
+        c.delete('all')
+        w = c.winfo_width()
+        h = c.winfo_height()
+        if w < 60 or h < 60:
+            return
+        geom = layout_geometry(self.cfg['layout'])
+        pad = 24
+        unit = min((w - 2 * pad) / 15.0, (h - 2 * pad) / 5.0)
+        if unit <= 0:
+            return
+        ox = (w - unit * 15) / 2.0
+        oy = (h - unit * 5) / 2.0
+        gap = max(2.0, unit * 0.05)
+        self.key_rects = []
+        for slot, x, y, kw, kh in geom:
+            x1 = ox + x * unit + gap
+            y1 = oy + y * unit + gap
+            x2 = ox + (x + kw) * unit - gap
+            y2 = oy + (y + kh) * unit - gap
+            self.key_rects.append((slot, x1, y1, x2, y2))
+            code = self.cfg['layers'][self.layer][slot]
+            label = kc_label(code)
+            bg, fg, border = key_colors(code)
+            width = 1.2
+            pressed = self.test_mode and SLOT_MATRIX[slot] in self.pressed_coords
+            if pressed:
+                # 按键测试：物理按下的键整颗亮起（白字），左上角显示所在矩阵 [行,列]
+                bg = ACCENT
+                fg = '#FFFFFF'
+                border = '#FFFFFF'
+                width = 2.8
+            elif slot == self.selected_slot:
+                border = ACCENT
+                width = 2.4
+                if code not in (0x0000, 0x0001):
+                    bg = KEY_SELECTED_BG
+            elif slot == self.hover_slot:
+                border = KEY_HOVER_BORDER
+                width = 1.8
+            self._round_rect(x1, y1, x2, y2, min(10, unit * 0.16), fill=bg, outline=border, width=width)
+            leg = LEGENDS[slot]
+            if pressed:
+                pr, pc = SLOT_MATRIX[slot]
+                leg = '[%d,%d]' % (pr, pc)
+                show_leg = True
+            else:
+                show_leg = (leg != label)
+            if show_leg:
+                fs_leg = max(8, int(unit * 0.14))
+                c.create_text(x1 + max(4, unit * 0.08), y1 + max(3, unit * 0.06), text=leg, anchor='nw',
+                              fill='#FFFFFF' if pressed else LEGEND_FG,
+                              font=('Microsoft YaHei UI', -fs_leg, 'bold' if pressed else 'normal'))
+            vw = sum(2 if ord(ch) >= 0x2E80 else 1 for ch in label) or 1
+            fs = int(unit * 0.30)
+            fs_w = int((kw * unit * 0.76) / (vw * 0.62))
+            fs = max(9, min(fs, fs_w, 22))
+            cy = (y1 + y2) / 2.0 + (unit * 0.07 if show_leg else 0.0)
+            c.create_text((x1 + x2) / 2.0, cy, text=label, fill=fg,
+                          font=('Microsoft YaHei UI', -fs, 'bold'))
+
+    def _hit(self, x, y):
+        for slot, x1, y1, x2, y2 in reversed(self.key_rects):
+            if x1 <= x <= x2 and y1 <= y <= y2:
+                return slot
+        return None
+
+    def on_motion(self, e):
+        s = self._hit(e.x, e.y)
+        if s != self.hover_slot:
+            self.hover_slot = s
+            self.canvas.config(cursor='hand2' if s is not None else '')
+            self.redraw()
+
+    def on_leave(self, e):
+        if self.hover_slot is not None:
+            self.hover_slot = None
+            self.redraw()
+
+    def on_click(self, e):
+        if self.busy:
+            return
+        s = self._hit(e.x, e.y)
+        if s is None:
+            return
+        self.selected_slot = s
+        self.redraw()
+        self.refresh_info()
+        self.open_key_dialog(s)
+
+    # ---- 交互
+    def set_layer(self, i):
+        if i == self.layer:
+            return
+        self.layer = i
+        self.selected_slot = None
+        self.refresh_tabs()
+        self.redraw()
+        self.refresh_info()
+        try:
+            self.ui_state['layer'] = int(i)
+            save_json_file(UI_STATE_PATH, self.ui_state)
+        except Exception:
+            pass
+
+    def on_layout_selected(self, _=None):
+        name = self.layout_var.get()
+        lid = None
+        for l, n in LAYOUT_NAMES:
+            if n == name:
+                lid = l
+                break
+        if lid is None or lid == self.cfg['layout']:
+            return
+        self.cfg['layout'] = lid
+        self.selected_slot = None
+        self.save_config()
+        self.redraw()
+        self.refresh_info()
+        self.flash_note.config(text='配列已切换：%s（没有的位置不会写入键位）' % name)
+
+    def open_key_dialog(self, slot):
+        self._dialog_open = True
+        try:
+            dlg = KeyDialog(self.root, self, slot)
+            self.root.wait_window(dlg.win)
+        finally:
+            self._dialog_open = False
+        if dlg.result is not None:
+            self.cfg['layers'][self.layer][slot] = dlg.result
+            self.save_config()
+            self.refresh_tabs()
+            self.redraw()
+            self.refresh_info()
+            self.flash_note.config(text='已修改：%s 键 → %s' % (LEGENDS[slot], kc_label(dlg.result)))
+
+    def rename_layer(self, i):
+        cur = self.layer_name(i)
+        self._dialog_open = True
+        try:
+            dlg = RenameDialog(self.root, i, cur, DEFAULT_LAYER_NAMES[i])
+            self.root.wait_window(dlg.win)
+        finally:
+            self._dialog_open = False
+        if dlg.result is None:
+            return
+        nm = dlg.result
+        self.cfg['layer_names'][i] = nm
+        self.save_config()
+        self.refresh_tabs()
+        self.refresh_info()
+        self.flash_note.config(text='第 %d 层已改名为「%s」' % (i + 1, nm))
+
+    def on_rename_layer(self):
+        self.rename_layer(self.layer)
+
+    def on_copy_prev(self):
+        i = self.layer
+        if i == 0:
+            return
+        if not self.tk.messagebox.askyesno('复制上一层', '把上一层（%s）的键位复制到当前层（%s），并覆盖当前层设置？'
+                                          % (self.layer_name(i - 1), self.layer_name(i)), parent=self.root):
+            return
+        self.cfg['layers'][i] = list(self.cfg['layers'][i - 1])
+        self.save_config()
+        self.refresh_tabs()
+        self.redraw()
+        self.refresh_info()
+        self.flash_note.config(text='已把 %s 复制到 %s' % (self.layer_name(i - 1), self.layer_name(i)))
+
+    def on_clear_layer(self):
+        i = self.layer
+        tip = '基础层会全部变成空键（×）。' if i == 0 else '本层键位会全部变成透明（▽），即沿用下层。'
+        if not self.tk.messagebox.askyesno('清空本层', '确定清空当前层（%s）的所有键位吗？\n%s' % (self.layer_name(i), tip), parent=self.root):
+            return
+        fill = 0x0000 if i == 0 else 0x0001
+        self.cfg['layers'][i] = [fill] * 67
+        self.save_config()
+        self.refresh_tabs()
+        self.redraw()
+        self.refresh_info()
+        self.flash_note.config(text='已清空 %s' % self.layer_name(i))
+
+    def on_export(self):
+        path = self.tk.filedialog.asksaveasfilename(parent=self.root, title='导出配置', defaultextension='.json',
+                                                    initialfile='xd60-keymap.json', filetypes=[('配置文件', '*.json')])
+        if not path:
+            return
+        try:
+            with open(path, 'w', encoding='utf-8') as f:
+                json.dump(self.cfg, f, ensure_ascii=False, indent=1)
+            self.flash_note.config(text='配置已导出：%s' % os.path.basename(path))
+        except Exception as e:
+            self.tk.messagebox.showerror('导出失败', str(e), parent=self.root)
+
+    def on_import(self):
+        path = self.tk.filedialog.askopenfilename(parent=self.root, title='导入配置', filetypes=[('配置文件', '*.json')])
+        if not path:
+            return
+        try:
+            with open(path, 'r', encoding='utf-8') as f:
+                cfg = normalize_config(json.load(f))
+            if cfg is None:
+                raise ValueError('文件内容不是有效的配置')
+        except Exception as e:
+            self.tk.messagebox.showerror('导入失败', '无法读取这个配置文件：\n%s' % e, parent=self.root)
+            return
+        self.cfg = cfg
+        self.apply_config_to_ui()
+        self.save_config()
+        self.flash_note.config(text='已导入配置：%s' % os.path.basename(path))
+
+    def on_reset(self):
+        if not self.tk.messagebox.askyesno('恢复默认', '确定把所有层和配列恢复成默认键位（Classic 键位，Del/End 对调版）吗？\n当前修改会丢失。',
+                                           parent=self.root):
+            return
+        self.cfg = default_config()
+        self.apply_config_to_ui()
+        self.save_config()
+        self.flash_note.config(text='已恢复默认键位')
+
+    # ---- 设备状态与线程消息
+    def post(self, fn, *args):
+        self.q.put((fn, args))
+
+    def _pump(self):
+        try:
+            while True:
+                fn, args = self.q.get_nowait()
+                try:
+                    fn(*args)
+                except Exception:
+                    pass
+        except queue.Empty:
+            pass
+        try:
+            self.root.after(80, self._pump)
+        except Exception:
+            pass
+
+    def start_monitor(self):
+        def loop():
+            last = None
+            while not self.stop_flag:
+                st = usb_status()
+                if st != last:
+                    last = st
+                    self.post(self.update_device, st)
+                time.sleep(2.0)
+        threading.Thread(target=loop, daemon=True).start()
+
+    def update_device(self, st):
+        self.device_state = st
+        if st == 'dfu':
+            self.kb_layer = None
+            self.last_kb_layer = None
+            self.dev_lbl.config(text='● 烧录模式（DFU）· 可以烧录', fg=AMBER)
+        elif st == 'kbd':
+            if self.kb_layer is not None:
+                self.dev_lbl.config(text='● 已连接：XD60 键盘 · 当前层 %d %s'
+                                    % (self.kb_layer, self.layer_name(self.kb_layer)), fg=GREEN)
+            else:
+                self.dev_lbl.config(text='● 已连接：XD60 键盘', fg=GREEN)
+        else:
+            self.kb_layer = None
+            self.last_kb_layer = None
+            self.dev_lbl.config(text='● 未检测到键盘', fg=DEV_OFF)
+
+    # ---- raw HID 层级同步
+    def _hid_event_from_thread(self, kind, value):
+        self.post(self._on_hid_event, kind, value)
+
+    def _on_hid_event(self, kind, value):
+        if kind == 'conn':
+            if not value and self.test_mode:
+                self._exit_test(show_note=True, note='键盘已断开，已退出按键测试')
+            return
+        if kind == 'keys':
+            if self.test_mode and value:
+                self._handle_test_events(value)
+            return
+        if kind == 'testfail':
+            if self.test_mode:
+                self._exit_test(show_note=False)
+                self.flash_note.config(text='键盘没有响应按键测试：固件较旧，请先烧录一次')
+                self.tk.messagebox.showwarning(
+                    '按键测试不可用',
+                    '键盘没有响应按键测试命令。\n\n键盘里可能还是旧固件，请先点一次「烧录到键盘」更新固件，再使用按键测试。',
+                    parent=self.root)
+            return
+        if kind == 'keymap':
+            if self._reading_cfg:
+                self._reading_cfg = False
+                self._on_keymap_read(value)
+            return
+        if kind != 'layer':
+            return
+        try:
+            layer = int(value)
+        except Exception:
+            return
+        if not (0 <= layer < LAYERS):
+            return
+        changed = (layer != self.last_kb_layer)
+        first = (self.last_kb_layer is None)
+        self.kb_layer = layer
+        self.last_kb_layer = layer
+        # 第一次收到层级只作为基准（不覆盖上次保存/手动选中的层），之后键盘切层才跟随；按键测试时不抢层
+        if changed and not first and not self._dialog_open and not self.test_mode:
+            self.set_layer(layer)
+        if self.device_state == 'kbd':
+            self.update_device('kbd')
+
+    # ---- 按键测试模式
+    def _style_test_btn(self):
+        b = getattr(self, 'test_btn', None)
+        if b is None:
+            return
+        if getattr(self, 'test_mode', False):
+            b.config(text='结束测试', bg=ACCENT, fg='white', activebackground=ACCENT_HOVER, activeforeground='white')
+        else:
+            b.config(text='按键测试', bg=CARD, fg=TEXT2, activebackground=BTN_BG, activeforeground=TEXT)
+
+    def on_toggle_test(self):
+        if self.busy:
+            return
+        if self.test_mode:
+            self._exit_test()
+        else:
+            self._enter_test()
+
+    def _enter_test(self):
+        if self.busy:
+            return
+        self.test_mode = True
+        self.pressed_coords = set()
+        self.last_pressed_info = None
+        self._style_test_btn()
+        if self.layer_sync is not None:
+            self.layer_sync.set_test_mode(True)
+        if usb_status() == 'kbd':
+            self.flash_note.config(text='按键测试中：按键盘任意键，对应位置会亮起')
+        else:
+            self.flash_note.config(text='按键测试已开启，但当前没有检测到键盘')
+        self.redraw()
+
+    def _exit_test(self, show_note=True, note=None):
+        was = self.test_mode
+        self.test_mode = False
+        self.pressed_coords = set()
+        if self.layer_sync is not None:
+            self.layer_sync.set_test_mode(False)
+        self._style_test_btn()
+        self.redraw()
+        if was and show_note:
+            self.flash_note.config(text=note or '已退出按键测试')
+        # 测试期间可能按过切层键，退出后把界面同步到键盘当前所在层
+        if was and self.kb_layer is not None and self.kb_layer != self.layer and not self._dialog_open:
+            self.set_layer(self.kb_layer)
+
+    def _slot_at_matrix(self, r, c):
+        present = {s[0] for s in layout_geometry(self.cfg['layout'])}
+        for slot, rc in SLOT_MATRIX.items():
+            if rc == (r, c) and slot in present:
+                return slot
+        return None
+
+    def _handle_test_events(self, evs):
+        info = None
+        for r, c, pressed in evs:
+            key = (int(r), int(c))
+            if pressed:
+                self.pressed_coords.add(key)
+                info = key
+            else:
+                self.pressed_coords.discard(key)
+        if info is not None:
+            r, c = info
+            slot = self._slot_at_matrix(r, c)
+            self.last_pressed_info = (r, c, slot)
+            nm = LEGENDS[slot] if slot is not None else '当前配列没有的位置'
+            self.flash_note.config(text='按下：%s  ·  矩阵 [%d,%d]' % (nm, r, c))
+        self.redraw()
+
+    # ---- 从键盘读回配置
+    def on_read_keyboard(self):
+        if self.busy or self._reading_cfg:
+            return
+        if usb_status() != 'kbd':
+            self.tk.messagebox.showwarning(
+                '没有检测到键盘',
+                '从键盘读回配置需要键盘以正常模式连接（不能处于烧录模式）。\n请检查 USB 线后重试。',
+                parent=self.root)
+            return
+        if not self.tk.messagebox.askyesno(
+                '从键盘读回配置',
+                '将读取键盘里的 8 层键位，并替换当前配置（还没烧录的修改会被覆盖）。\n\n确定继续吗？',
+                parent=self.root):
+            return
+        if self.test_mode:
+            self._exit_test(show_note=False)
+        self._reading_cfg = True
+        self.flash_note.config(text='正在从键盘读取配置…')
+        if self.layer_sync is not None:
+            self.layer_sync.request_keymap()
+
+    def _detect_layout(self, mat):
+        """按读回的键位表判断当前配列：不存在的位置在固件里应为 0，底层尽量避免出现空键"""
+        cur = self.cfg.get('layout', '65key')
+        all_cells = set(SLOT_MATRIX.values())
+        best = None
+        for lid, _name in LAYOUT_NAMES:
+            present = {s[0] for s in layout_geometry(lid)}
+            cells = {SLOT_MATRIX[s] for s in present}
+            bad_absent = 0
+            for (r, c) in all_cells - cells:
+                if mat(0, r, c) != 0x0000:
+                    bad_absent += 1
+            bad_present = 0
+            for (r, c) in cells:
+                if mat(0, r, c) == 0x0000:
+                    bad_present += 1
+            key = (bad_absent, bad_present, -len(present), 0 if lid == cur else 1)
+            if best is None or key < best[0]:
+                best = (key, lid, bad_present)
+        if best and best[0][0] == 0 and best[0][1] <= 1:
+            return best[1]
+        return cur
+
+    def _on_keymap_read(self, data):
+        need = LAYERS * MATRIX_SIZE * 2
+        if not data or len(data) < need:
+            self.flash_note.config(text='从键盘读取配置失败')
+            self.tk.messagebox.showerror(
+                '读取失败',
+                '键盘没有返回配置数据。\n\n可能原因：\n· 键盘里的固件较旧——请先点一次「烧录到键盘」更新固件\n· USB 线松动，请检查后重试',
+                parent=self.root)
+            return
+        vals = struct.unpack_from('<%dH' % (LAYERS * MATRIX_SIZE), data, 0)
+
+        def mat(L, r, c):
+            return vals[L * MATRIX_SIZE + r * COLS + c] & 0xFFFF
+
+        layout = self._detect_layout(mat)
+        present = {s[0] for s in layout_geometry(layout)}
+        old_layers = self.cfg['layers']
+        layers = []
+        for L in range(LAYERS):
+            row = []
+            for s in range(67):
+                if s in present:
+                    r, c = SLOT_MATRIX[s]
+                    row.append(mat(L, r, c))
+                else:
+                    row.append(old_layers[L][s])  # 当前配列未装配的位置保留原配置
+            layers.append(row)
+        cfg = {'version': 1, 'layout': layout, 'layers': layers,
+               'layer_names': list(self.cfg.get('layer_names') or DEFAULT_LAYER_NAMES)}
+        self.cfg = normalize_config(cfg) or cfg
+        # 键盘里现在正是这份键位，顺手把同步快照对齐（无烧录时间 -> 显示「已是最新固件」）
+        rec = make_flash_snapshot(self.cfg)
+        rec['time'] = 0
+        if save_json_file(FLASH_SNAPSHOT_PATH, rec):
+            self.flash_snapshot = rec
+        self.apply_config_to_ui()
+        self.save_config()
+        lname = dict(LAYOUT_NAMES).get(layout, layout)
+        self.flash_note.config(text='已从键盘读回配置（%s）' % lname)
+        self.tk.messagebox.showinfo(
+            '读取成功',
+            '已从键盘读回 8 层键位，当前配置已更新。\n识别到的配列：%s\n\n现在可以修改或直接使用。' % lname,
+            parent=self.root)
+
+    # ---- 烧录
+    def on_flash(self):
+        if self.busy:
+            return
+        if self._reading_cfg:
+            self.flash_note.config(text='正在从键盘读取配置，请稍候再烧录')
+            return
+        if self.test_mode:
+            self._exit_test(show_note=False)
+        # 烧录前先检查层级入口，避免烧完进得去出不来
+        trapped, unreachable = check_layers(self.cfg)
+        if trapped or unreachable:
+            fixes = {}
+            for t in trapped:
+                for s, v in (t.get('fix') or {}).items():
+                    fixes.setdefault(t['layer'], {})[s] = v
+            self._dialog_open = True
+            try:
+                dlg = LayerCheckDialog(self.root, trapped, unreachable, all(t.get('has_fix') for t in trapped))
+                self.root.wait_window(dlg.win)
+            finally:
+                self._dialog_open = False
+            if dlg.result == 'fix':
+                for L, mp in fixes.items():
+                    for s, v in mp.items():
+                        self.cfg['layers'][L][s] = v
+                self.save_config()
+                self.refresh_tabs()
+                self.redraw()
+                self.refresh_info()
+                still, _ = check_layers(self.cfg)
+                if still:
+                    self.tk.messagebox.showwarning('还需手动处理', '自动修复后仍有层级入口问题，请检查后再烧录：\n\n'
+                                                   + '\n'.join(r for t in still for r in t['reasons']), parent=self.root)
+                    self.flash_note.config(text='已自动修复部分问题，请检查后再烧录')
+                    return
+                self.flash_note.config(text='已自动修复层级入口，继续烧录…')
+            elif dlg.result == 'continue':
+                pass
+            else:
+                self.flash_note.config(text='已取消烧录：请先处理层级入口问题')
+                return
+        cfg_snap = {'layout': self.cfg['layout'], 'layers': [list(x) for x in self.cfg['layers']]}
+        try:
+            img = build_image(cfg_snap, self.base_img)
+        except Exception as e:
+            self.tk.messagebox.showerror('生成固件失败', str(e), parent=self.root)
+            return
+        self.busy = True
+        self.flash_btn.config(state='disabled', text='正在烧录…')
+        self.flash_note.config(text='正在准备…')
+        threading.Thread(target=self._flash_worker, args=(img, cfg_snap), daemon=True).start()
+
+    def _flash_worker(self, img, snap=None):
+        tmp = os.path.join(tempfile.gettempdir(), 'xd60_custom_build.hex')
+        try:
+            write_ihex(img, tmp)
+            if not os.path.exists(DFU_PROG):
+                self.post(self._flash_finish, False, '找不到烧录工具 tools\\dfu-programmer.exe，请确认程序文件夹完整。')
+                return
+            st = usb_status()
+            if st == 'none':
+                self.post(self._flash_finish, False, '没有检测到键盘。\n\n请确认 USB 线已接好，然后重新点「烧录到键盘」。')
+                return
+            if st != 'dfu':
+                cancel = [False]
+                self.post(self._show_dfu_dialog, cancel)
+                deadline = time.time() + 120
+                entered = False
+                while time.time() < deadline:
+                    if cancel[0] or self.stop_flag:
+                        break
+                    if usb_status() == 'dfu':
+                        entered = True
+                        break
+                    time.sleep(0.35)
+                self.post(self._close_dfu_dialog)
+                if cancel[0]:
+                    self.post(self._flash_finish, False, '已取消烧录。')
+                    return
+                if not entered:
+                    self.post(self._flash_finish, False,
+                              '等待超时：键盘没有进入烧录模式。\n\n请再试一次：按住 Fn 再按 Esc；如果没反应，用针短按 PCB 背面的 Reset 键。')
+                    return
+            r = run_dfu(['erase', '--force'])
+            if r.returncode != 0:
+                self.post(self._flash_finish, False, '擦除失败：\n' + ((r.stderr or r.stdout or '').strip()[-400:]))
+                return
+            r = run_dfu(['flash', '--force', tmp])
+            if r.returncode != 0:
+                self.post(self._flash_finish, False, '写入失败：\n' + ((r.stderr or r.stdout or '').strip()[-400:]))
+                return
+            verified = False
+            try:
+                r = run_dfu(['read', '--force'], timeout=60)
+                if r.returncode == 0:
+                    verified = (parse_ihex(r.stdout) == img)
+            except Exception:
+                verified = False
+            try:
+                run_dfu(['launch'], timeout=20)
+            except Exception:
+                pass
+            if verified:
+                self.post(self._flash_finish, True, '烧录成功！\n\n固件已写入并通过整片回读校验，键盘会重新连接。\n现在可以测试你的新键位了。', snap)
+            else:
+                self.post(self._flash_finish, True, '固件已写入，但回读校验没有通过。\n\n建议再烧录一次；如果仍然提示，请检查 USB 连接或换一根数据线。')
+        except subprocess.TimeoutExpired:
+            self.post(self._flash_finish, False, '烧录超时，请检查 USB 连接后重试。')
+        except Exception as e:
+            self.post(self._flash_finish, False, '烧录出错：%s' % e)
+
+    def _flash_finish(self, ok, msg, snap=None):
+        self.busy = False
+        self.flash_btn.config(state='normal', text='烧录到键盘')
+        if ok and snap is not None:
+            rec = make_flash_snapshot(snap)
+            if save_json_file(FLASH_SNAPSHOT_PATH, rec):
+                self.flash_snapshot = rec
+        self.flash_note.config(text=time.strftime('上次烧录 %H:%M:%S') + (' 成功' if ok else ' 未完成'))
+        self.refresh_sync_status()
+        if ok:
+            self.tk.messagebox.showinfo('烧录完成', msg, parent=self.root)
+        else:
+            self.tk.messagebox.showerror('烧录未完成', msg, parent=self.root)
+        self.update_device(usb_status())
+
+    def _show_dfu_dialog(self, cancel):
+        tk = self.tk
+        self._dfu_cancel = cancel
+        d = tk.Toplevel(self.root)
+        self._dfu_dlg = d
+        d.title('等待键盘进入烧录模式')
+        d.configure(bg=CARD)
+        d.resizable(False, False)
+        d.transient(self.root)
+        d.grab_set()
+        try:
+            if os.path.exists(ICON_PATH):
+                d.iconbitmap(ICON_PATH)
+        except Exception:
+            pass
+        w, h = 480, 255
+        x = self.root.winfo_rootx() + max(0, (self.root.winfo_width() - w) // 2)
+        y = self.root.winfo_rooty() + max(0, (self.root.winfo_height() - h) // 2)
+        d.geometry('%dx%d+%d+%d' % (w, h, x, y))
+        d.protocol('WM_DELETE_WINDOW', lambda: cancel.__setitem__(0, True))
+        tk.Label(d, text='请让键盘进入烧录模式', bg=CARD, fg=TEXT, font=F(13, True)).pack(anchor='w', padx=22, pady=(18, 6))
+        txt = '1. 在键盘上按住 Fn，再按一下 Esc\n2. 如果没反应：用针短按 PCB 背面的 Reset 键\n3. 键盘停止输入后，程序会自动开始烧录'
+        tk.Label(d, text=txt, bg=CARD, fg=TEXT2, font=F(10), justify='left', anchor='w').pack(anchor='w', padx=22)
+        pb = self.ttk.Progressbar(d, mode='indeterminate', style='XD.Horizontal.TProgressbar')
+        pb.pack(fill='x', padx=22, pady=(16, 12))
+        pb.start(12)
+        tk.Button(d, text='取消烧录', font=F(10), relief='flat', bg=BTN_BG, fg=TEXT2, activebackground=BTN_HOVER,
+                  padx=14, pady=6, cursor='hand2', command=lambda: cancel.__setitem__(0, True)).pack(anchor='e', padx=22)
+        d._pb = pb
+
+    def _close_dfu_dialog(self):
+        d = self._dfu_dlg
+        if d is not None:
+            try:
+                d.grab_release()
+                d.destroy()
+            except Exception:
+                pass
+            self._dfu_dlg = None
+
+    def on_close(self):
+        self.stop_flag = True
+        if self._dfu_cancel is not None:
+            self._dfu_cancel[0] = True
+        if self.layer_sync is not None:
+            try:
+                self.layer_sync.stop()
+            except Exception:
+                pass
+        self.save_config()
+        self._save_ui_state()
+        try:
+            self.root.destroy()
+        except Exception:
+            pass
+
+
+# ---------------------------------------------------------------- 入口
+def main():
+    args = sys.argv[1:]
+    if '--export' in args:
+        i = args.index('--export')
+        out = args[i + 1] if i + 1 < len(args) else 'xd60_custom.hex'
+        cfg_path = args[i + 2] if i + 2 < len(args) else CONFIG_PATH
+        cfg = default_config()
+        if os.path.exists(cfg_path):
+            try:
+                with open(cfg_path, 'r', encoding='utf-8') as f:
+                    cfg = normalize_config(json.load(f)) or cfg
+            except Exception:
+                pass
+        img = build_image(cfg, load_base())
+        write_ihex(img, out)
+        sys.stdout.write('written %s (%d bytes)\n' % (out, len(img)))
+        return
+
+    import tkinter as tk
+    from tkinter import messagebox, filedialog
+    tk.messagebox = messagebox
+    tk.filedialog = filedialog
+
+    try:
+        ctypes.windll.shcore.SetProcessDpiAwareness(1)
+    except Exception:
+        try:
+            ctypes.windll.user32.SetProcessDPIAware()
+        except Exception:
+            pass
+    root = tk.Tk()
+    try:
+        if os.path.exists(ICON_PATH):
+            root.iconbitmap(ICON_PATH)
+    except Exception:
+        pass
+    App(root)
+    root.mainloop()
+
+
+if __name__ == '__main__':
+    main()
