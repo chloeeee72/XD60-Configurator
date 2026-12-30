@@ -4,7 +4,7 @@
 轻量级 QMK 键位 / 配列编辑器：
   - 可视化点击键盘改键（直接按下新功能键即可捕获，或从列表选择）
   - 多配列预设（分裂退格 / ISO 新增键 / 分裂左 Shift / 61 键 ANSI 等）
-  - 8 层键位（基础层、Fn 层、第 3–8 层），支持 MO/TG/TO/OSL/DF 切层键
+  - 6 层键位（基础层、Fn 层、第 3–6 层），支持 MO/TG/TO/OSL/DF 切层键；改键通过 raw HID 实时写入键盘 EEPROM（类 VIA）
   - 运行时直接生成固件（替换 base.hex 中的键位表），并调用 dfu-programmer 烧录
 """
 
@@ -59,7 +59,7 @@ UI_STATE_PATH = os.path.join(DATA_DIR, 'ui_state.json')       # 窗口位置大�
 FLASH_SNAPSHOT_PATH = os.path.join(DATA_DIR, 'last_flash.json')  # 上次成功烧录的键位快照
 
 KEYMAP_OFFSET = 0xAC      # keymaps 符号在 base.hex 中的地址（由编译产物 avr-nm 得到）
-LAYERS = 8
+LAYERS = 6                # ATmega32U4 只有 1KB EEPROM，动态键位表最多放 6 层（6*5*14*2=840 字节）
 ROWS, COLS = 5, 14
 MATRIX_SIZE = ROWS * COLS
 FLASH_SIZE = 0x7000
@@ -454,7 +454,7 @@ DEFAULT_LAYER1 = [
 ]
 
 
-DEFAULT_LAYER_NAMES = ['基础层', 'Fn 层', '第 3 层', '第 4 层', '第 5 层', '第 6 层', '第 7 层', '第 8 层']
+DEFAULT_LAYER_NAMES = ['基础层', 'Fn 层', '第 3 层', '第 4 层', '第 5 层', '第 6 层']
 
 
 def default_config():
@@ -645,12 +645,12 @@ def make_flash_snapshot(cfg):
     return {'time': time.time(), 'layout': cfg['layout'], 'layers': layers}
 
 
-def sync_diff_count(cfg, snap):
-    """当前配置与上次烧录进键盘的配置相差多少处；没有烧录记录返回 None"""
+def sync_diff_count(cfg, snap, count_layout=True):
+    """当前配置与键盘里已知键位相差多少处；没有键盘快照返回 None"""
     if not snap:
         return None
     n = 0
-    if cfg.get('layout') != snap.get('layout'):
+    if count_layout and cfg.get('layout') != snap.get('layout'):
         n += 1
     present = set(s[0] for s in layout_geometry(cfg['layout'])) | set(s[0] for s in layout_geometry(snap['layout']))
     for L in range(LAYERS):
@@ -660,6 +660,32 @@ def sync_diff_count(cfg, snap):
             if a[s] != b[s]:
                 n += 1
     return n
+
+
+def live_diff_entries(cfg, snap):
+    """计算需要通过 raw HID 实时写入键盘的键位列表 [(layer,row,col,keycode), ...]
+
+    返回 (entries, present_slots)。比较当前配列与快照配列实际存在位置的并集；
+    没有快照时写入当前配列下全部键位。
+    """
+    if snap is None:
+        present = set(s[0] for s in layout_geometry(cfg['layout']))
+        entries = []
+        for L in range(LAYERS):
+            for s in sorted(present):
+                r, c = SLOT_MATRIX[s]
+                entries.append((L, r, c, cfg['layers'][L][s]))
+        return entries, present
+    present = set(s[0] for s in layout_geometry(cfg['layout'])) | set(s[0] for s in layout_geometry(snap['layout']))
+    entries = []
+    for L in range(LAYERS):
+        a = cfg['layers'][L]
+        b = snap['layers'][L]
+        for s in sorted(present):
+            if a[s] != b[s]:
+                r, c = SLOT_MATRIX[s]
+                entries.append((L, r, c, a[s]))
+    return entries, present
 
 
 # ---------------------------------------------------------------- 层入口检查
@@ -1092,9 +1118,11 @@ class LayerSync(threading.Thread):
 
     回调 on_event(kind, value)：
       'conn'     True / False
+      'caps'     {'proto','layers','rows','cols','flags'} 或 None（旧固件）
       'layer'    当前最高活动层号
       'keys'     [(row, col, pressed), ...]          按键测试事件
-      'keymap'   bytes（1120 字节键位表）或 None       回读结果
+      'keymap'   bytes（键盘键位表）或 None            回读结果
+      'live'     (meta, ok, count)                   实时写入结果
       'testfail' True                                键盘不响应按键测试（多半是旧固件）
     """
 
@@ -1119,6 +1147,35 @@ class LayerSync(threading.Thread):
         self._cmd_q.put('keymap')
         self._evt.set()
 
+    def request_live_write(self, writes, meta=None):
+        """把一批键位实时写入键盘 EEPROM；writes = [(layer,row,col,keycode), ...]"""
+        self._cmd_q.put(('live', meta, list(writes)))
+        self._evt.set()
+
+    def _request_caps(self, h, timeout_ms=250):
+        """查询固件能力：58 D6 03 -> 58 D6 04 <proto> <layers> <rows> <cols> <flags>"""
+        if not self._send_cmd(h, bytes([0x58, 0xD6, 0x03]), timeout_ms):
+            return None
+        rep = _extract_report(_hid_read_timeout(h, 33, timeout_ms))
+        if rep and len(rep) >= 8 and rep[2] == 0x04:
+            return {'proto': rep[3], 'layers': rep[4], 'rows': rep[5], 'cols': rep[6], 'flags': rep[7]}
+        return None
+
+    def _write_keys(self, h, writes):
+        """实时写入键位：58 D6 0A <layer> <row> <col> <kc_lo> <kc_hi> -> 58 D6 0A <ok>"""
+        for item in writes:
+            try:
+                layer, row, col, kc = item
+            except Exception:
+                return False
+            payload = bytes([0x58, 0xD6, 0x0A, layer & 0xFF, row & 0xFF, col & 0xFF, kc & 0xFF, (kc >> 8) & 0xFF])
+            if not self._send_cmd(h, payload, 300):
+                return False
+            rep = _extract_report(_hid_read_timeout(h, 33, 400))
+            if not rep or len(rep) < 4 or rep[2] != 0x0A or rep[3] != 1:
+                return False
+        return True
+
     def _send_cmd(self, h, payload, timeout_ms=250):
         """写一条命令；Windows raw HID 输出报告通常要先补 1 字节报告 ID（共 33 字节），也兼容 32 字节"""
         sizes = [self._write_len] if self._write_len else [33, 32]
@@ -1141,7 +1198,7 @@ class LayerSync(threading.Thread):
         return None
 
     def _read_keymap(self, h):
-        """逐块读取键盘里的键位表（每块 24 字节，8 层共 1120 字节）"""
+        """逐块读取键盘里的键位表（每块 24 字节；6 层共 840 字节）"""
         total = None
         out = bytearray()
         off = 0
@@ -1192,19 +1249,27 @@ class LayerSync(threading.Thread):
                 continue
             self.on_event('conn', True)
             self._write_len = None
+            caps = self._request_caps(h, 250)
+            self.on_event('caps', caps)
             test_active = False
             poll_fail = 0
             layer_fail = 0
             layer_tick = 0
             while not self.stop_flag:
                 self._evt.clear()
-                # 1) 回读键位表请求（优先处理）
+                # 1) 处理队列中的回读 / 实时写入请求（优先）
                 try:
                     cmd = self._cmd_q.get_nowait()
                 except queue.Empty:
                     cmd = None
                 if cmd == 'keymap':
                     self.on_event('keymap', self._read_keymap(h))
+                    continue
+                if isinstance(cmd, tuple) and cmd and cmd[0] == 'live':
+                    meta = cmd[1] if len(cmd) > 1 else None
+                    writes = cmd[2] if len(cmd) > 2 else []
+                    ok = self._write_keys(h, writes)
+                    self.on_event('live', (meta, ok, len(writes)))
                     continue
                 # 2) 按键测试模式切换
                 if self._test != test_active:
@@ -1804,6 +1869,12 @@ class App(object):
         self.pressed_coords = set()
         self.last_pressed_info = None
         self._reading_cfg = False
+        self.kb_live = None          # None=未知/未连接, True=新固件支持实时写入, False=旧固件
+        self._live_busy = False      # 是否有一批实时写入正在进行
+        self._live_target = None
+        self._live_slots = None
+        self._auto_adopt = False
+        self._live_warned = False
 
         self.base_img = load_base()
         self.cfg = self._load_config()
@@ -1945,7 +2016,7 @@ class App(object):
         with open(CONFIG_PATH, 'w', encoding='utf-8') as f:
             json.dump(cfg, f, ensure_ascii=False, indent=1)
 
-    def save_config(self):
+    def save_config(self, push_live=True):
         try:
             self._write_config(self.cfg)
         except Exception as e:
@@ -1954,26 +2025,99 @@ class App(object):
             except Exception:
                 pass
         self.refresh_sync_status()
+        # 类 VIA：改完立即通过 raw HID 写入键盘（如果键盘支持且已连接）
+        if push_live:
+            self.request_live_sync()
 
     def refresh_sync_status(self):
-        """刷新「有没有改动还没烧录进键盘」的提示"""
+        """刷新键盘同步状态：已实时同步 / 有改动未写入 / 固件较旧 等"""
         lbl = getattr(self, 'sync_lbl', None)
         if lbl is None:
             return
         try:
-            n = sync_diff_count(self.cfg, self.flash_snapshot)
-            if n is None:
-                lbl.config(text='尚未记录烧录状态 · 烧录一次后开始跟踪', fg=MUTED)
+            live = bool(getattr(self, 'kb_live', False))
+            n = sync_diff_count(self.cfg, self.flash_snapshot, count_layout=not live)
+            if getattr(self, '_live_busy', False):
+                lbl.config(text='正在写入键盘…', fg=ACCENT)
+            elif self.kb_live is False and self.device_state == 'kbd':
+                lbl.config(text='● 键盘固件较旧：烧录一次固件后即可实时改键', fg=AMBER)
+            elif n is None:
+                lbl.config(text='尚未读取键盘状态 · 连接后自动同步', fg=MUTED)
             elif n == 0:
                 ts = self.flash_snapshot.get('time') or 0
-                if ts:
+                if live:
+                    if ts:
+                        lbl.config(text='✓ 已实时同步到键盘（%s）' % time.strftime('%H:%M', time.localtime(ts)), fg=GREEN)
+                    else:
+                        lbl.config(text='✓ 已与键盘同步', fg=GREEN)
+                elif ts:
                     lbl.config(text='✓ 键盘已是最新（%s 烧录）' % time.strftime('%m-%d %H:%M', time.localtime(ts)), fg=GREEN)
                 else:
                     lbl.config(text='✓ 键盘已是最新固件', fg=GREEN)
+            elif self.device_state == 'kbd':
+                lbl.config(text='● 有 %d 处改动还没写入键盘' % n, fg=AMBER)
             else:
-                lbl.config(text='● 有 %d 处改动还没烧录到键盘' % n, fg=AMBER)
+                lbl.config(text='● 有 %d 处改动还没写入键盘（连接后自动写入）' % n, fg=AMBER)
         except Exception:
             pass
+
+    # ---- 类 VIA 实时写入（EEPROM 动态键位表）
+    def request_live_sync(self):
+        if self.busy or self._reading_cfg or self._live_busy:
+            return
+        if not getattr(self, 'kb_live', False):
+            return
+        if self.layer_sync is None:
+            return
+        entries, present = live_diff_entries(self.cfg, self.flash_snapshot)
+        if not entries:
+            self.refresh_sync_status()
+            return
+        self._live_busy = True
+        self._live_target = {'layout': self.cfg['layout'], 'layers': [list(r) for r in self.cfg['layers']]}
+        self._live_slots = set(present)
+        self.flash_note.config(text='正在写入键盘（%d 处改动）…' % len(entries))
+        self.refresh_sync_status()
+        self.layer_sync.request_live_write(entries)
+
+    def _on_live_result(self, value):
+        try:
+            meta, ok, count = value
+        except Exception:
+            meta, ok, count = None, False, 0
+        self._live_busy = False
+        target = self._live_target
+        slots = self._live_slots or set()
+        self._live_target = None
+        self._live_slots = None
+        if self.busy:
+            # 正在烧录固件，忽略这次结果
+            return
+        if ok and target is not None:
+            prev = self.flash_snapshot
+            layers = []
+            for L in range(LAYERS):
+                row = list(prev['layers'][L]) if prev else [0x0000] * 67
+                for s in slots:
+                    row[s] = target['layers'][L][s]
+                layers.append(row)
+            rec = {'time': time.time(), 'layout': target['layout'], 'layers': layers}
+            if save_json_file(FLASH_SNAPSHOT_PATH, rec):
+                self.flash_snapshot = rec
+            self._live_warned = False
+            self.flash_note.config(text='已写入键盘（%d 处改动）' % count)
+            self.refresh_sync_status()
+            if sync_diff_count(self.cfg, self.flash_snapshot, count_layout=False) > 0:
+                self.request_live_sync()
+        else:
+            self.flash_note.config(text='写入键盘失败：请检查连接后重试，或烧录一次固件')
+            self.refresh_sync_status()
+            if not self._live_warned:
+                self._live_warned = True
+                self.tk.messagebox.showwarning(
+                    '写入键盘失败',
+                    '这次改键没能实时写入键盘。\n\n可能原因：\n· 键盘里的固件较旧或不是本配置器的最新固件\n· USB 连接中断\n\n改动已保存在本地；连接恢复或烧录最新固件后会自动写入。',
+                    parent=self.root)
 
     # ---- 界面搭建
     def _build_ui(self):
@@ -1985,7 +2129,7 @@ class App(object):
         left = tk.Frame(header, bg=CARD)
         left.pack(side='left', padx=20, pady=12)
         tk.Label(left, text='XD60 键盘配置器', bg=CARD, fg=TEXT, font=F(15, True)).pack(anchor='w')
-        tk.Label(left, text='点一下键位  →  按下想要的新功能键  →  点「烧录到键盘」', bg=CARD, fg=MUTED, font=F(9)).pack(anchor='w', pady=(2, 0))
+        tk.Label(left, text='点一下键位  →  按下想要的新功能键  →  自动写入键盘（无需烧录）', bg=CARD, fg=MUTED, font=F(9)).pack(anchor='w', pady=(2, 0))
         # 配置工具收进「更多」菜单，降低误点「恢复默认」的风险
         self.more_btn = tk.Menubutton(header, text='更多 ▾', font=F(9, True), bg=CARD, fg=TEXT2, activebackground=BTN_BG,
                                       activeforeground=TEXT, relief='flat', bd=0, highlightthickness=0,
@@ -2036,13 +2180,13 @@ class App(object):
 
         bottom = tk.Frame(right, bg=BG)
         bottom.pack(side='bottom', fill='x')
-        self.flash_btn = tk.Button(bottom, text='烧录到键盘', bg=ACCENT, fg='white', activebackground=ACCENT_HOVER,
+        self.flash_btn = tk.Button(bottom, text='烧录固件到键盘', bg=ACCENT, fg='white', activebackground=ACCENT_HOVER,
                                    activeforeground='white', font=F(13, True), relief='flat', bd=0, pady=7,
                                    cursor='hand2', command=self.on_flash, disabledforeground=DISABLED_FG)
         self.flash_btn.pack(fill='x')
         self.sync_lbl = tk.Label(bottom, text='', bg=BG, fg=MUTED, font=F(9, True))
         self.sync_lbl.pack(pady=(4, 0))
-        self.flash_note = tk.Label(bottom, text='配置会自动保存 · 烧录前请先接好键盘', bg=BG, fg=MUTED, font=F(9))
+        self.flash_note = tk.Label(bottom, text='改键实时写入键盘 · 仅更新/修复固件时才需烧录', bg=BG, fg=MUTED, font=F(9))
         self.flash_note.pack(pady=(2, 3))
 
         # 上层卡片区可纵向滚动（窗口矮或展开「怎么用」时自动出现滚动条），烧录按钮始终固定在最下面
@@ -2113,9 +2257,9 @@ class App(object):
         self.help_body = tk.Frame(outer, bg=CARD)
         lines = [
             '① 选配列和层级，点一个键',
-            '② 按下新功能键或从列表选',
-            '③ 点「烧录到键盘」进 DFU',
-            '④ 绿=已烧录 黄=有改动未烧录',
+            '② 按下新功能键，自动写入键盘',
+            '③ 绿色=已同步键盘，黄色=未写入',
+            '④ 右上角「按键测试」可检查按键',
         ]
         for line in lines:
             tk.Label(self.help_body, text=line, bg=CARD, fg=TEXT2, font=F(9), anchor='w', justify='left',
@@ -2385,10 +2529,10 @@ class App(object):
             return
         self.cfg['layout'] = lid
         self.selected_slot = None
+        self.flash_note.config(text='配列已切换：%s' % name)
         self.save_config()
         self.redraw()
         self.refresh_info()
-        self.flash_note.config(text='配列已切换：%s（没有的位置不会写入键位）' % name)
 
     def open_key_dialog(self, slot):
         self._dialog_open = True
@@ -2399,11 +2543,11 @@ class App(object):
             self._dialog_open = False
         if dlg.result is not None:
             self.cfg['layers'][self.layer][slot] = dlg.result
+            self.flash_note.config(text='已修改：%s 键 → %s' % (LEGENDS[slot], kc_label(dlg.result)))
             self.save_config()
             self.refresh_tabs()
             self.redraw()
             self.refresh_info()
-            self.flash_note.config(text='已修改：%s 键 → %s' % (LEGENDS[slot], kc_label(dlg.result)))
 
     def rename_layer(self, i):
         cur = self.layer_name(i)
@@ -2433,11 +2577,11 @@ class App(object):
                                           % (self.layer_name(i - 1), self.layer_name(i)), parent=self.root):
             return
         self.cfg['layers'][i] = list(self.cfg['layers'][i - 1])
+        self.flash_note.config(text='已把 %s 复制到 %s' % (self.layer_name(i - 1), self.layer_name(i)))
         self.save_config()
         self.refresh_tabs()
         self.redraw()
         self.refresh_info()
-        self.flash_note.config(text='已把 %s 复制到 %s' % (self.layer_name(i - 1), self.layer_name(i)))
 
     def on_clear_layer(self):
         i = self.layer
@@ -2446,11 +2590,11 @@ class App(object):
             return
         fill = 0x0000 if i == 0 else 0x0001
         self.cfg['layers'][i] = [fill] * 67
+        self.flash_note.config(text='已清空 %s' % self.layer_name(i))
         self.save_config()
         self.refresh_tabs()
         self.redraw()
         self.refresh_info()
-        self.flash_note.config(text='已清空 %s' % self.layer_name(i))
 
     def on_export(self):
         path = self.tk.filedialog.asksaveasfilename(parent=self.root, title='导出配置', defaultextension='.json',
@@ -2478,8 +2622,8 @@ class App(object):
             return
         self.cfg = cfg
         self.apply_config_to_ui()
-        self.save_config()
         self.flash_note.config(text='已导入配置：%s' % os.path.basename(path))
+        self.save_config()
 
     def on_reset(self):
         if not self.tk.messagebox.askyesno('恢复默认', '确定把所有层和配列恢复成默认键位（Classic 键位，Del/End 对调版）吗？\n当前修改会丢失。',
@@ -2487,8 +2631,8 @@ class App(object):
             return
         self.cfg = default_config()
         self.apply_config_to_ui()
-        self.save_config()
         self.flash_note.config(text='已恢复默认键位')
+        self.save_config()
 
     # ---- 设备状态与线程消息
     def post(self, fn, *args):
@@ -2525,6 +2669,7 @@ class App(object):
         if st == 'dfu':
             self.kb_layer = None
             self.last_kb_layer = None
+            self.kb_live = None
             self.dev_lbl.config(text='● 烧录模式（DFU）· 可以烧录', fg=AMBER)
         elif st == 'kbd':
             if self.kb_layer is not None:
@@ -2532,10 +2677,16 @@ class App(object):
                                     % (self.kb_layer, self.layer_name(self.kb_layer)), fg=GREEN)
             else:
                 self.dev_lbl.config(text='● 已连接：XD60 键盘', fg=GREEN)
+            if getattr(self, 'kb_live', None) and not self.busy and not self._reading_cfg:
+                self.request_live_sync()
+            else:
+                self.refresh_sync_status()
         else:
             self.kb_layer = None
             self.last_kb_layer = None
+            self.kb_live = None
             self.dev_lbl.config(text='● 未检测到键盘', fg=DEV_OFF)
+            self.refresh_sync_status()
 
     # ---- raw HID 层级同步
     def _hid_event_from_thread(self, kind, value):
@@ -2543,8 +2694,32 @@ class App(object):
 
     def _on_hid_event(self, kind, value):
         if kind == 'conn':
-            if not value and self.test_mode:
-                self._exit_test(show_note=True, note='键盘已断开，已退出按键测试')
+            if not value:
+                if self.test_mode:
+                    self._exit_test(show_note=True, note='键盘已断开，已退出按键测试')
+                self.kb_live = None
+                self._live_busy = False
+                self._live_target = None
+                self._live_slots = None
+                self.refresh_sync_status()
+            return
+        if kind == 'caps':
+            live = bool(value and (value.get('flags', 0) & 0x01) and value.get('layers') == LAYERS)
+            self.kb_live = live
+            self._live_warned = False
+            if live:
+                if self.flash_snapshot is None and not self._reading_cfg and not self._auto_adopt:
+                    # 第一次连接且本地没有键盘快照：直接读取键盘里的配置（像 VIA 一样以键盘为准）
+                    self._auto_adopt = True
+                    self._reading_cfg = True
+                    if self.layer_sync is not None:
+                        self.layer_sync.request_keymap()
+                else:
+                    self.request_live_sync()
+            self.refresh_sync_status()
+            return
+        if kind == 'live':
+            self._on_live_result(value)
             return
         if kind == 'keys':
             if self.test_mode and value:
@@ -2665,11 +2840,12 @@ class App(object):
             return
         if not self.tk.messagebox.askyesno(
                 '从键盘读回配置',
-                '将读取键盘里的 8 层键位，并替换当前配置（还没烧录的修改会被覆盖）。\n\n确定继续吗？',
+                '将读取键盘里的 6 层键位，并替换当前配置（还没写入的修改会被覆盖）。\n\n确定继续吗？',
                 parent=self.root):
             return
         if self.test_mode:
             self._exit_test(show_note=False)
+        self._auto_adopt = False
         self._reading_cfg = True
         self.flash_note.config(text='正在从键盘读取配置…')
         if self.layer_sync is not None:
@@ -2699,13 +2875,17 @@ class App(object):
         return cur
 
     def _on_keymap_read(self, data):
+        auto = getattr(self, '_auto_adopt', False)
+        self._auto_adopt = False
         need = LAYERS * MATRIX_SIZE * 2
         if not data or len(data) < need:
             self.flash_note.config(text='从键盘读取配置失败')
-            self.tk.messagebox.showerror(
-                '读取失败',
-                '键盘没有返回配置数据。\n\n可能原因：\n· 键盘里的固件较旧——请先点一次「烧录到键盘」更新固件\n· USB 线松动，请检查后重试',
-                parent=self.root)
+            self.refresh_sync_status()
+            if not auto:
+                self.tk.messagebox.showerror(
+                    '读取失败',
+                    '键盘没有返回配置数据。\n\n可能原因：\n· 键盘里的固件较旧——请先点一次「烧录固件到键盘」更新固件\n· USB 线松动，请检查后重试',
+                    parent=self.root)
             return
         vals = struct.unpack_from('<%dH' % (LAYERS * MATRIX_SIZE), data, 0)
 
@@ -2713,34 +2893,30 @@ class App(object):
             return vals[L * MATRIX_SIZE + r * COLS + c] & 0xFFFF
 
         layout = self._detect_layout(mat)
-        present = {s[0] for s in layout_geometry(layout)}
-        old_layers = self.cfg['layers']
         layers = []
         for L in range(LAYERS):
             row = []
             for s in range(67):
-                if s in present:
-                    r, c = SLOT_MATRIX[s]
-                    row.append(mat(L, r, c))
-                else:
-                    row.append(old_layers[L][s])  # 当前配列未装配的位置保留原配置
+                r, c = SLOT_MATRIX[s]
+                row.append(mat(L, r, c))  # 键盘 EEPROM 里 67 个 LAYOUT_all 位置都有真实值，全部读回
             layers.append(row)
         cfg = {'version': 1, 'layout': layout, 'layers': layers,
                'layer_names': list(self.cfg.get('layer_names') or DEFAULT_LAYER_NAMES)}
         self.cfg = normalize_config(cfg) or cfg
-        # 键盘里现在正是这份键位，顺手把同步快照对齐（无烧录时间 -> 显示「已是最新固件」）
-        rec = make_flash_snapshot(self.cfg)
-        rec['time'] = 0
+        # 键盘里现在正是这份键位，把键盘快照对齐（time=0 -> 显示「已与键盘同步」）
+        rec = {'time': 0, 'layout': layout, 'layers': [list(r) for r in self.cfg['layers']]}
         if save_json_file(FLASH_SNAPSHOT_PATH, rec):
             self.flash_snapshot = rec
         self.apply_config_to_ui()
         self.save_config()
         lname = dict(LAYOUT_NAMES).get(layout, layout)
-        self.flash_note.config(text='已从键盘读回配置（%s）' % lname)
-        self.tk.messagebox.showinfo(
-            '读取成功',
-            '已从键盘读回 8 层键位，当前配置已更新。\n识别到的配列：%s\n\n现在可以修改或直接使用。' % lname,
-            parent=self.root)
+        self.flash_note.config(text=('已读取键盘当前配置（%s）' if auto else '已从键盘读回配置（%s）') % lname)
+        self.refresh_sync_status()
+        if not auto:
+            self.tk.messagebox.showinfo(
+                '读取成功',
+                '已从键盘读回 6 层键位，当前配置已更新。\n识别到的配列：%s\n\n现在可以修改或直接使用。' % lname,
+                parent=self.root)
 
     # ---- 烧录
     def on_flash(self):
@@ -2748,6 +2924,9 @@ class App(object):
             return
         if self._reading_cfg:
             self.flash_note.config(text='正在从键盘读取配置，请稍候再烧录')
+            return
+        if self._live_busy:
+            self.flash_note.config(text='正在写入键盘，请稍候再烧录固件')
             return
         if self.test_mode:
             self._exit_test(show_note=False)
@@ -2768,7 +2947,7 @@ class App(object):
                 for L, mp in fixes.items():
                     for s, v in mp.items():
                         self.cfg['layers'][L][s] = v
-                self.save_config()
+                self.save_config(push_live=False)
                 self.refresh_tabs()
                 self.redraw()
                 self.refresh_info()
@@ -2856,7 +3035,7 @@ class App(object):
 
     def _flash_finish(self, ok, msg, snap=None):
         self.busy = False
-        self.flash_btn.config(state='normal', text='烧录到键盘')
+        self.flash_btn.config(state='normal', text='烧录固件到键盘')
         if ok and snap is not None:
             rec = make_flash_snapshot(snap)
             if save_json_file(FLASH_SNAPSHOT_PATH, rec):

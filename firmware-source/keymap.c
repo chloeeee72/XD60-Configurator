@@ -7,6 +7,8 @@
 #    error Use the classic custom Timer1 driver
 #endif
 #include "frame.h"
+#include "dynamic_keymap.h"
+void xd60_dk_init(void);
 #include "effects.h"
 #include "raw_hid.h"
 
@@ -52,21 +54,8 @@ const uint16_t PROGMEM keymaps[][MATRIX_ROWS][MATRIX_COLS] = {
         KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS,
         KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS,
         KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS
-    ),
-    [6] = LAYOUT_all(
-        KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS,
-        KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS,
-        KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS,
-        KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS,
-        KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS
-    ),
-    [7] = LAYOUT_all(
-        KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS,
-        KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS,
-        KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS,
-        KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS,
-        KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS, KC_TRNS
     )
+
 };
 
 // ---------------------------------------------------------------------------
@@ -157,21 +146,42 @@ static void xd60_send_key_events(void) {
     raw_hid_send(buf, sizeof(buf));
 }
 
-static void xd60_send_keymap_chunk(uint16_t off) {
-    uint8_t        buf[32] = {0};
-    uint16_t       total   = (uint16_t)sizeof(keymaps);
-    const uint8_t *src     = (const uint8_t *)keymaps;
-    buf[0]                 = XD60_HID_MAGIC0;
-    buf[1]                 = XD60_HID_MAGIC1;
-    buf[2]                 = 0x06;
-    buf[3]                 = (uint8_t)(off & 0xFF);
-    buf[4]                 = (uint8_t)((off >> 8) & 0xFF);
-    buf[5]                 = (uint8_t)(total & 0xFF);
-    buf[6]                 = (uint8_t)((total >> 8) & 0xFF);
-    for (uint8_t i = 0; i < XD60_KEYMAP_CHUNK; i++) {
-        uint16_t p = (uint16_t)(off + i);
-        buf[7 + i] = (p < total) ? pgm_read_byte(src + p) : 0;
+// 动态键位表（EEPROM）首次使用标记：存在 EECONFIG 的 keyboard 字段里，不动用户的灯效设置
+#define XD60_DKMAP_TAG 0x58444B31UL
+
+// 在 keyboard_post_init_user() 末尾调用（见 effects.h）
+void xd60_dk_init(void) {
+    if (eeconfig_read_kb() != XD60_DKMAP_TAG) {
+        // 第一次运行本固件（或 EEPROM 被擦除）：用 flash 里的 keymaps 初始化 EEPROM 动态键位表
+        dynamic_keymap_reset();
+        eeconfig_update_kb(XD60_DKMAP_TAG);
     }
+}
+
+static void xd60_send_keymap_chunk(uint16_t off) {
+    uint8_t  buf[32] = {0};
+    uint8_t  tmp[XD60_KEYMAP_CHUNK] = {0};
+    uint16_t total = (uint16_t)(DYNAMIC_KEYMAP_LAYER_COUNT * MATRIX_ROWS * MATRIX_COLS * 2);
+    buf[0]         = XD60_HID_MAGIC0;
+    buf[1]         = XD60_HID_MAGIC1;
+    buf[2]         = 0x06;
+    buf[3]         = (uint8_t)(off & 0xFF);
+    buf[4]         = (uint8_t)((off >> 8) & 0xFF);
+    buf[5]         = (uint8_t)(total & 0xFF);
+    buf[6]         = (uint8_t)((total >> 8) & 0xFF);
+    dynamic_keymap_get_buffer(off, XD60_KEYMAP_CHUNK, tmp);
+    for (uint8_t i = 0; i < XD60_KEYMAP_CHUNK; i++) {
+        buf[7 + i] = tmp[i];
+    }
+    raw_hid_send(buf, sizeof(buf));
+}
+
+static void xd60_send_ack(uint8_t type, uint8_t ok) {
+    uint8_t buf[32] = {0};
+    buf[0]          = XD60_HID_MAGIC0;
+    buf[1]          = XD60_HID_MAGIC1;
+    buf[2]          = type;
+    buf[3]          = ok;
     raw_hid_send(buf, sizeof(buf));
 }
 
@@ -183,6 +193,20 @@ void raw_hid_receive(uint8_t *data, uint8_t length) {
         case 0x02:
             xd60_send_layer_state(layer_state);
             break;
+        case 0x03: {
+            // 能力查询：回复 58 D6 04 <proto=1> <layers> <rows> <cols> <flags: bit0=动态键位表>
+            uint8_t buf[32] = {0};
+            buf[0]          = XD60_HID_MAGIC0;
+            buf[1]          = XD60_HID_MAGIC1;
+            buf[2]          = 0x04;
+            buf[3]          = 1;
+            buf[4]          = DYNAMIC_KEYMAP_LAYER_COUNT;
+            buf[5]          = MATRIX_ROWS;
+            buf[6]          = MATRIX_COLS;
+            buf[7]          = 0x01;
+            raw_hid_send(buf, sizeof(buf));
+            break;
+        }
         case 0x05:
             if (length >= 5) {
                 xd60_send_keymap_chunk((uint16_t)(data[3] | ((uint16_t)data[4] << 8)));
@@ -195,6 +219,21 @@ void raw_hid_receive(uint8_t *data, uint8_t length) {
             xd60_evq_head = 0;
             xd60_evq_tail = 0;
             break;
+        case 0x0A: {
+            // 实时写入单个键位：58 D6 0A <layer> <row> <col> <kc_lo> <kc_hi> -> 58 D6 0A <ok>
+            if (length >= 8) {
+                uint8_t  layer = data[3];
+                uint8_t  row   = data[4];
+                uint8_t  col   = data[5];
+                uint16_t kc    = (uint16_t)(data[6] | ((uint16_t)data[7] << 8));
+                bool     ok    = layer < DYNAMIC_KEYMAP_LAYER_COUNT && row < MATRIX_ROWS && col < MATRIX_COLS;
+                if (ok) {
+                    dynamic_keymap_set_keycode(layer, row, col, kc);
+                }
+                xd60_send_ack(0x0A, ok ? 1 : 0);
+            }
+            break;
+        }
         default:
             break;
     }

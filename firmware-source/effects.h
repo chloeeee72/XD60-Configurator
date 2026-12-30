@@ -171,6 +171,7 @@ void keyboard_post_init_user(void) {
     reaction=valid ? r : TOUCH;
     reactive=valid && (saved & 0x800);
     restart_effect();
+    xd60_dk_init();
 }
 void suspend_wakeup_init_user(void) {
     bank_held=false;

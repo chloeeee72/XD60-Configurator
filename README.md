@@ -1,6 +1,6 @@
 # XD60 键盘配置器
 
-> 给 **XD60 rev2（ATmega32U4，64/65 键多配列 PCB）** 用的轻量级可视化改键工具：点一下键位、按一下新功能键、点一下「烧录到键盘」，就能把自定义键位写进键盘。支持多配列、8 个层级、实时层级跟随、按键测试和从键盘读回配置。
+> 给 **XD60 rev2（ATmega32U4，64/65 键多配列 PCB）** 用的轻量级可视化改键工具，体验类似 **VIA**：点一下键位、按一下新功能键，改动通过 raw HID **实时写入键盘 EEPROM，立即生效、无需刷固件**。支持 9 种配列、6 个层级、实时层级跟随、按键测试和从键盘读回配置。
 
 <p align="center">
   <img src="docs/main-dark.png" alt="XD60 键盘配置器主界面（深色）" width="860">
@@ -22,7 +22,7 @@
 - [下载与使用](#下载与使用)
 - [界面预览](#界面预览)
 - [快速上手](#快速上手)
-- [层级（最多 8 层）](#层级最多-8-层)
+- [层级（最多 6 层）](#层级最多-6-层)
 - [按键测试模式](#按键测试模式)
 - [从键盘读回配置](#从键盘读回配置)
 - [支持的配列](#支持的配列)
@@ -37,13 +37,14 @@
 
 - **可视化改键**：在键盘图上点击任意键位，弹出设置窗口后直接按下真实键盘上想要的功能键即可捕获；也可以按分类或跨分类搜索键码列表挑选（支持修饰键、F1–F24、媒体/系统键、鼠标键、小键盘、层级键、Classic 灯光键、透明/空键）。搜索 `mo`、`层`、`end` 都能直接找到。
 - **多配列兼容**：内置 9 种配列预设（65 键当前板、64 键标准、分裂退格、分裂左 Shift、66/67 键组合、61 键 ANSI 标准）。未装配的位置不会写入键位，切换配列不会丢失已配置过的隐藏位置。
-- **8 个层级**：基础层、Fn 层、第 3–8 层；支持 `MO / TG / TO / OSL / DF` 切层键，改键弹窗里「层级入口」一栏选好目标层后点一下按钮即可，不用背键码。
+- **类 VIA 实时改键（免刷固件）**：改一个键、复制/清空一层、导入配置或恢复默认，都会通过 raw HID 立刻写入键盘的 EEPROM 动态键位表（QMK `DYNAMIC_KEYMAP`），松手即生效、断电记忆。没连键盘时改动会先暂存在本地，重新连上后自动补写；状态行实时显示「✓ 已实时同步到键盘 / ● 有 N 处改动还没写入键盘」。
+- **6 个层级**：基础层、Fn 层、第 3–6 层；支持 `MO / TG / TO / OSL / DF` 切层键，改键弹窗里「层级入口」一栏选好目标层后点一下按钮即可，不用背键码。（受 ATmega32U4 1 KB EEPROM 限制，6 层是动态键位表上限。）
 - **实时层级同步**：键盘当前处于哪一层，配置器上面对应的层级标签就自动亮起，右上角同步显示当前层；手动编辑其它层时不会被强行切走，只有键盘真正切层时才跟随。
 - **烧录前层级入口安全检查**：自动检测「进得去出不来」的层陷阱（例如 `TG(2)` 进入第 3 层后，第 3 层的 Menu 位置被设成 `×` 挡住了退出；或 `TO(n)` 进入后没有返回键），阻止烧录并提供一键修复；对「设了键位但没有任何键能进入」的层给出提示。
-- **「有改动未烧录」提示**：每次成功烧录后保存键位快照；之后改键位 / 换配列 / 导入配置，烧录按钮下方会变黄提示「有 N 处改动还没烧录到键盘」，同步后变绿显示上次烧录时间。
+- **同步状态提示**：每次实时写入或烧录成功后保存键盘键位快照；之后改键若没连键盘 / 写入失败，状态行变黄提示「● 有 N 处改动还没写入键盘」，同步后变绿「✓ 已实时同步到键盘」。若键盘里还是旧固件，会提示「键盘固件较旧：烧录一次固件后即可实时改键」。
 - **按键测试模式**：物理按下的键在画布上整颗亮起并显示矩阵坐标 `[行,列]`，验证烧录结果、排查虚焊/坏轴非常直观（需要新固件）。
-- **从键盘读回配置**：把键盘里 8 层键位表读回来并自动识别配列，换电脑或配置丢失时一键恢复（需要新固件）。
-- **一键烧录**：内置 `dfu-programmer`，自动完成擦除 → 写入 → 整片回读校验 → 启动；烧录时显示等待 DFU 提示框并支持取消，不需要另外安装 QMK Toolbox。
+- **从键盘读回配置**：把键盘 EEPROM 里 6 层键位表（840 字节）读回来并自动识别配列；第一次在全新电脑上连接时也会自动读取键盘配置（以键盘为准）。
+- **一键烧录固件（仅升级/修复时需要）**：内置 `dfu-programmer`，自动完成擦除 → 写入 → 整片回读校验 → 启动；烧录时显示等待 DFU 提示框并支持取消，不需要另外安装 QMK Toolbox。
 - **细节体验**：可折叠「怎么用」卡片、自定义层级名称（最多 12 字）、自动保存配置、导出/导入配置 JSON、恢复默认、窗口位置大小与上次所在层记忆、小屏幕自适应、右侧卡片区自动滚动、深色/浅色主题自动跟随 Windows 设置。
 - **独立单文件 exe**：内置基础固件、图标和烧录工具，免安装、免 Python 环境，拷贝一个 exe 到别的 Windows 电脑即可使用。
 
@@ -53,8 +54,8 @@
 
 1. 到 [Releases](https://github.com/chloeeee72/XD60-Configurator/releases/latest) 下载 **`XD60-Configurator.exe`**（约 11.3 MB，Windows 10/11 x64）。
 2. 把它放进任意**可写**目录（例如 `D:\XD60-Configurator\`）后双击运行。首次启动会解包到临时目录，需要 3–5 秒。
-3. 键盘用 USB 接好，点击右下角 **「烧录到键盘」**；按提示在键盘上按住 **Fn 再按 Esc**（没反应就用针短按 PCB 背面 Reset 键），程序自动擦除、写入、回读校验并重启键盘。
-4. 改键：点一下键位 → 按下想要的新功能键（或从列表选）→ 再点「烧录到键盘」。
+3. **首次使用先升级一次固件**：键盘用 USB 接好，点击右下角 **「烧录固件到键盘」**；按提示在键盘上按住 **Fn 再按 Esc**（没反应就用针短按 PCB 背面 Reset 键），程序自动擦除、写入、回读校验并重启键盘。烧完后键盘就支持实时改键了。
+4. **以后改键**：点一下键位 → 按下想要的新功能键（或从列表选）→ 点确定即可，改动会**自动写入键盘**，不需要再点任何烧录按钮。
 
 > **配置保存在哪里？** 存在 exe 同目录（`config.json`、`ui_state.json`、`last_flash.json`）；如果 exe 放在不可写目录（如 `Program Files`），会自动改存到 `%APPDATA%\XD60-Configurator`。
 >
@@ -86,8 +87,9 @@
 1. **选配列和层级**：顶部选择你的 PCB 实际配列（默认「65键 · 当前板（新增键）」，即 64 键 + `'` 与 Enter 之间的新键），点层级标签切换当前编辑层。
 2. **改一个键**：点击左边键盘图上的任意键 → 弹窗里点「点这里，然后按下你想要的功能键」，再按真实键盘上对应的键；或者从下方列表搜索/选择。双击层级标签（或点右侧「改名」）可以给层级起名字，例如把第 3 层改成「影音层」。
 3. **设置层级入口**：在改键弹窗的「层级入口」栏选目标层，点 `MO 按住 / TG 切换 / TO 直达 / OSL 单次` 即可一步写入（例如把 Menu 键设成 `MO(2)`：选「2 第 3 层」→ 点「MO 按住」）。
-4. **烧录**：点「烧录到键盘」→ 按提示 Fn+Esc 进入 DFU → 等待自动完成。按钮下方的状态行会告诉你键盘是否已经是最新配置。
+4. **自动写入**：点「确定」后状态行显示「正在写入键盘…」→ 绿色「✓ 已实时同步到键盘（HH:MM）」，此时改键已经生效，不需要点烧录按钮。
 5. **验证**：点右上角「按键测试」，逐个按键盘（特别是新焊的键）看画布上是否对应亮起并显示矩阵坐标。
+6. **升级 / 修复固件**：只有需要更新固件（例如旧固件首次启用实时改键）时才点「烧录固件到键盘」→ 按提示 Fn+Esc 进入 DFU → 等待完成；当前配置会一起写进固件默认键位表，EEPROM 中已有的实时键位会保留。
 
 **右上角「更多 ▾」菜单**：导出配置… / 导入配置… / 从键盘读回配置… / 恢复默认键位…（恢复默认会二次确认）。
 
@@ -97,7 +99,9 @@
 
 固件保留了 XD60 Classic 的 6 档单色背光与灯效控制，Fn 层里原本的灯光组合仍然可用；在配置器列表的「灯光」分类里也可以把 `灯:开关 / 上一种 / 下一种 / 亮度+ / 亮度- / 速度 / 切换组` 绑到任意层、任意键。
 
-## 层级（最多 8 层）
+## 层级（最多 6 层）
+
+> **为什么是 6 层？** XD60 rev2 的 ATmega32U4 只有 **1 KB EEPROM**。要做到改键即写入，6 层动态键位表需要 `6×5×14×2 = 840` 字节，加上 QMK 配置区 36 字节和宏缓冲区 148 字节，正好用满 1024 字节；7 层需要 980 字节，芯片放不下（VIA 默认通常也只开 4 层）。
 
 | 键 | 行为 | 适合 |
 | --- | --- | --- |
@@ -126,15 +130,16 @@
 - 测试期间配置器不会跟随键盘切层；退出测试后会自动同步到键盘实际所在层；键盘被拔掉会自动退出。
 - 再点一次「结束测试」退出。
 
-> 旧固件不支持该命令时，会提示「按键测试不可用：固件较旧」，点一次「烧录到键盘」更新内置固件即可。
+> 旧固件不支持该命令时，会提示「按键测试不可用：固件较旧」，点一次「烧录固件到键盘」更新内置固件即可。
 
 ## 从键盘读回配置
 
 右上角 **「更多 ▾」→「从键盘读回配置…」**：
 
-- 通过 raw HID 把键盘里 8 层键位表（1120 字节）完整读回，自动识别当前配列并替换当前配置，适合换电脑、配置丢失或误改后恢复。
-- 读回后会把本地「已烧录快照」对齐到读到的内容，同步提示变绿「✓ 键盘已是最新固件」。
-- 只读回键位；层级名称和「当前配列下未装配位置」保留本地设置。
+- 通过 raw HID 把键盘 EEPROM 里 **6 层键位表（840 字节）** 完整读回，自动识别当前配列并替换当前配置，适合换电脑、配置丢失或误改后恢复。
+- 读回后会把本地键盘快照对齐到读到的内容，同步提示变绿「✓ 已与键盘同步」。
+- 只读回键位；层级名称保留本地设置。
+- **首次连接自动读取**：一台电脑上还没有本地键盘快照时，连接新固件键盘会自动以键盘里的键位为准（类 VIA 行为）。
 - 需要键盘以正常模式连接（不能在 DFU 烧录模式），读取时不要按键；键盘里是旧固件时会提示「读取失败」。
 
 ## 支持的配列
@@ -155,22 +160,30 @@
 
 ## 固件与 raw HID 协议
 
-`base.hex` 基于 **QMK Firmware `8c04f471`**（`xiudi/xd60/rev2` 的 8 层 Classic keymap，保留单色背光灯效与 Del/End 对调）用 `avr-gcc 16.1.0` 编译，并在 keymap 里增加了 raw HID 扩展（32 字节报告，usage page `0xFF60`）：
+`base.hex` 基于 **QMK Firmware `8c04f471`**（`xiudi/xd60/rev2` 的 Classic 键位，保留单色背光灯效与 Del/End 对调）用 `avr-gcc 16.1.0` 编译，启用 QMK 动态键位表（`DYNAMIC_KEYMAP_ENABLE`，6 层）并在 keymap 里增加了 raw HID 扩展（32 字节报告，usage page `0xFF60`）：
+
+- **动态键位表**：`dynamic_keymap_*` 把 6 层键位存进 ATmega32U4 的 EEPROM（`EECONFIG_SIZE` 36 字节之后，840 字节，宏区 148 字节），键位查找实时读 EEPROM；改一个键约 7 ms 写入并立刻生效。
+- **首次初始化**：启动时检查 EECONFIG 的 `keyboard` 字段是否为本固件标记 `0x58444B31`；不存在（首次刷入或 EEPROM 被擦空）就用 flash 中的 `keymaps` 默认表调用 `dynamic_keymap_reset()` 初始化 EEPROM，然后写入标记。标记放在 `keyboard` 字段，不影响 `effects.h` 存在 `user` 字段里的灯效设置。
+- **固件升级保留键位**：再次刷写固件不会清掉已有标记；即使 EEPROM 被擦除，flash 默认表也会被配置器写成烧录时的当前配置，键位不会丢。
 
 | 方向 | 报文 | 说明 |
 | --- | --- | --- |
 | 键盘 → 电脑 | `58 D6 01 <层号> <layer_state 4B>` | 切层时主动上报 / 查询回复 |
 | 电脑 → 键盘 | `58 D6 02` | 查询当前层 |
-| 电脑 → 键盘 | `58 D6 05 <off_lo> <off_hi>` | 读取键位表（从字节偏移 `off` 起 24 字节） |
-| 键盘 → 电脑 | `58 D6 06 <off_lo> <off_hi> <total_lo> <total_hi> <24B 数据>` | 键位表分块回复（`total = 1120`） |
+| 电脑 → 键盘 | `58 D6 03` | 查询固件能力（新固件才响应） |
+| 键盘 → 电脑 | `58 D6 04 <proto=1> <layers=6> <rows=5> <cols=14> <flags=1>` | `flags bit0 = 支持 EEPROM 实时写入` |
+| 电脑 → 键盘 | `58 D6 05 <off_lo> <off_hi>` | 从 EEPROM 动态键位表读 24 字节 |
+| 键盘 → 电脑 | `58 D6 06 <off_lo> <off_hi> <total_lo> <total_hi> <24B 数据>` | 分块回复；`total = 840` |
+| 电脑 → 键盘 | `58 D6 0A <layer> <row> <col> <kc_lo> <kc_hi>` | **实时写入单个键位到 EEPROM** |
+| 键盘 → 电脑 | `58 D6 0A <ok>` | `1` 成功 / `0` 参数错误 |
 | 电脑 → 键盘 | `58 D6 08` | 取出按键测试事件队列（一次最多 28 个） |
 | 键盘 → 电脑 | `58 D6 07 <count> <event…>` | `event = ((row*14 + col) << 1) | 按下?1:0` |
 | 电脑 → 键盘 | `58 D6 09` | 清空按键测试事件队列 |
 
 - 按键事件在 QMK 的 `matrix_scan_user()` 里比较相邻两次矩阵扫描结果生成。
-- 键位表 `keymaps` 在闪存地址 `0xAC`，共 8 层 × 5 行 × 14 列 × 2 字节 = **1120 字节**。配置器运行时只替换这一段，其余程序字节与 `base.hex` 完全一致（`base.hex` 默认配置导出结果与同键位 QMK 编译结果逐字节一致）。
-- 固件大小 21606 / 28672 字节（69.3 KB 闪存中约 75%），不影响原有灯效。
-- 重新编译方法见 [`firmware-source/BUILD.md`](firmware-source/BUILD.md)；`base.hex` 的 SHA-256：`a912907a28afa5e6e6822c3c302b8d863dfafad2f08a227c2d6b119259ed6d95`。
+- flash 中的 `keymaps` 默认键位表在地址 `0xAC`，共 6 层 × 5 行 × 14 列 × 2 字节 = **840 字节（0x348）**；配置器烧录固件时只替换这一段（写入当前配置），其余程序字节与 `base.hex` 完全一致。
+- 固件大小 21744 / 28672 字节（约 75.8%），不影响原有灯效。
+- 重新编译方法见 [`firmware-source/BUILD.md`](firmware-source/BUILD.md)；`base.hex` 的 SHA-256：`f7d812233d95237eb4b23359b37a79bfef6265773951483695ab5267494bb8a1`。
 
 ## 从源码运行 / 自己打包 exe
 
@@ -194,16 +207,16 @@ pyinstaller --noconfirm --clean --onefile --windowed --name XD60-Configurator --
 XD60-Configurator/
 ├── XD60-Configurator.exe      # 独立单文件程序（发布在 Releases 中）
 ├── xd60_configurator.pyw      # 主程序源码（Python 3 + tkinter，全部界面与逻辑）
-├── base.hex                   # 8 层基础固件（含 raw HID 扩展）
+├── base.hex                   # 6 层动态键位表基础固件（含 raw HID 实时写入 / 按键测试 / 回读）
 ├── icon.ico                   # 程序图标
 ├── config.json                # 运行期生成：当前配置（首次运行自动创建）
 ├── ui_state.json              # 运行期生成：窗口大小位置、上次所在层、卡片折叠状态
-├── last_flash.json            # 运行期生成：上次成功烧录的键位快照（用于未烧录提示）
+├── last_flash.json            # 运行期生成：键盘键位快照（用于判断是否有改动未写入）
 ├── tools/
 │   ├── dfu-programmer.exe     # 内置 DFU 烧录工具
 │   ├── libusb-1.0.dll
 │   └── licenses/              # dfu-programmer / libusb / 运行库的许可文本
-├── firmware-source/           # base.hex 的 QMK keymap 源码与编译说明（BUILD.md）
+├── firmware-source/           # base.hex 的 QMK 源码（keymap/effects/frame/config.h/rules.mk）与 BUILD.md
 ├── docs/                      # README 截图
 ├── 使用说明.txt               # 详细中文使用手册
 ├── LICENSE                    # GPL-2.0
@@ -215,7 +228,7 @@ XD60-Configurator/
 ## 常见问题
 
 **Q：提示「未检测到键盘」？**
-检查 USB 线是否接好（尽量用能传数据的线），稍等 2 秒或重新点「烧录到键盘」。键盘处于 DFU 烧录模式时不会作为正常键盘显示。
+检查 USB 线是否接好（尽量用能传数据的线），稍等 2 秒；键盘处于 DFU 烧录模式时不会作为正常键盘显示。
 
 **Q：等待进入烧录模式超时？**
 再按一次 Fn+Esc；没反应就用针短按 PCB 背面的 Reset 键，看到键盘停止输入后等 1–2 秒即可。
@@ -227,7 +240,7 @@ XD60-Configurator/
 检查该位置的轴体、焊点和二极管；它的矩阵坐标是 `[2,12]`（行 D2 / 列 D6）。可以用「按键测试」逐颗排查其他键。
 
 **Q：按键测试提示「不可用 / 固件较旧」，或读回配置提示「读取失败」？**
-键盘里还是旧固件（没有矩阵上报 / 键位回读命令）。把本仓库的 `base.hex` 通过配置器「烧录到键盘」写一次即可；新版 exe 已经内置新固件。
+键盘里还是旧固件（没有动态键位表 / 矩阵上报 / 键位回读命令）。点一次配置器右下角「烧录固件到键盘」升级即可；新版 exe 已内置新固件，升级后改键就会自动实时写入。
 
 **Q：读回配置后配列不对？**
 程序会按读回矩阵自动推断配列（未装配位置应为空键、底层尽量少空键）；若你恰好把底层多个键设成 `×` 空键导致判断困难，会在当前配列下解析，可手动在顶部下拉框切换成实际配列。
@@ -243,11 +256,14 @@ PyInstaller 单文件每次启动需要把内置的 Python、Tk 和工具解压�
 
 ## 已知限制
 
-- 仅支持 **XD60 rev2（ATmega32U4）** 且使用本项目 `base.hex` 的键盘；不适用于其它 QMK 键盘或原版 2 层固件的按键测试/回读（层同步、改键、烧录仍兼容带旧固件的板子）。
+- 仅支持 **XD60 rev2（ATmega32U4）** 且使用本项目 `base.hex` 的键盘；不适用于其它 QMK 键盘或原版固件。
+- **最多 6 层**：受 ATmega32U4 的 1 KB EEPROM 限制，动态键位表只能放 6 层（见上文说明）。
+- 键盘里是旧固件时，改键不会实时写入（状态行会提示「键盘固件较旧」），改动只保存在本地；烧录一次固件后恢复实时写入。
 - 只支持 Windows 10/11（使用 Win32 API 做 DFU/HID/系统主题检测）。
 - 首次烧录需要系统已为 `03EB:2FF4` 安装 DFU 驱动；本机已装，换电脑需先安装一次。
 - 烧录时不要拔线或断电；虽然写入后有整片回读校验，但任何刷机操作都存在风险，请确认了解后再使用。
-- 配置器只改键位表，不改灯效参数；灯效设置沿用键盘 EEPROM 中已保存的值。
+- 配置器只改键位表，不改灯效参数；灯效设置（存在 EECONFIG 的 `user` 字段）与动态键位表互不影响。
+- 实时写入使用 EEPROM（ATmega32U4 标称 10 万次擦写/单元，QMK `eeprom_update_byte` 只在值变化时写），正常改键频率完全够用。
 
 ## 许可证与致谢
 
@@ -259,4 +275,4 @@ PyInstaller 单文件每次启动需要把内置的 Python、Tk 和工具解压�
 
 ### English overview
 
-A lightweight Windows GUI configurator for the **XD60 rev2** (ATmega32U4) mechanical keyboard: click a key on the visual keyboard, press the desired key (or pick from a searchable list), then flash with one click. Supports 9 layout presets, 8 layers (`MO/TG/TO/OSL/DF`), live layer sync, layer-entry safety checks, unsaved-change indicator, key test mode (highlights pressed keys with `[row,col]` matrix coordinates), reading the keymap back from the keyboard over raw HID, dark/light theme following Windows, and a single-file portable exe. Download the latest `XD60-Configurator.exe` from [Releases](https://github.com/chloeeee72/XD60-Configurator/releases/latest). Source, firmware keymap and build instructions are in this repository. Licensed under GPL-2.0-or-later.
+A lightweight VIA-style Windows GUI configurator for the **XD60 rev2** (ATmega32U4) mechanical keyboard: click a key on the visual keyboard, press the desired key (or pick from a searchable list), and the change is written to the keyboard's EEPROM over raw HID immediately — no firmware flash needed for keymap edits. Supports 9 layout presets, 6 layers (`MO/TG/TO/OSL/DF`, limited by the 1 KB EEPROM of the ATmega32U4), live layer sync, layer-entry safety checks, live sync status, key test mode (highlights pressed keys with `[row,col]` matrix coordinates), reading the keymap back from the keyboard, dark/light theme following Windows, and a single-file portable exe. Download the latest `XD60-Configurator.exe` from [Releases](https://github.com/chloeeee72/XD60-Configurator/releases/latest). Source, firmware keymap and build instructions are in this repository. Licensed under GPL-2.0-or-later.

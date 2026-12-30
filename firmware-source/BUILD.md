@@ -4,10 +4,22 @@
 
 | 文件 | 说明 |
 | --- | --- |
-| `keymap.c` | 8 层 Classic 键位 + raw HID 扩展（层级上报 / 按键测试矩阵事件 / 键位表回读） |
-| `effects.h` / `frame.h` | XD60 原 Classic 键位的单色背光灯效（Timer1 驱动），需要与 `BACKLIGHT_DRIVER = custom` 配套 |
-| `rules.mk` | 该 keymap 的构建开关：`BACKLIGHT_ENABLE = yes`、`BACKLIGHT_DRIVER = custom`、`RAW_ENABLE = yes` |
+| `keymap.c` | 6 层 Classic 键位 + QMK 动态键位表接入 + raw HID 扩展（实时写入 / 层级上报 / 按键测试矩阵事件 / 键位表回读） |
+| `config.h` | `DYNAMIC_KEYMAP_LAYER_COUNT 6`（ATmega32U4 EEPROM 容量上限：6 层 840B + 配置区 36B + 宏区 148B ≈ 1024B） |
+| `effects.h` / `frame.h` | XD60 原 Classic 单色背光灯效（Timer1 驱动），在 `keyboard_post_init_user` 末尾调用 `xd60_dk_init()` 初始化动态键位表；需要 `BACKLIGHT_DRIVER = custom` |
+| `rules.mk` | `BACKLIGHT_ENABLE = yes`、`BACKLIGHT_DRIVER = custom`、`RAW_ENABLE = yes`、`DYNAMIC_KEYMAP_ENABLE = yes` |
 | `LICENSE-LUFA.txt` | 键盘固件用到的 LUFA 库许可 |
+
+## 动态键位表（类 VIA 实时改键）
+
+- 启用 QMK 内置 `DYNAMIC_KEYMAP_ENABLE`（不启用 `VIA_ENABLE`，raw HID 处理仍由本 keymap 的 `raw_hid_receive` 实现）。
+- QMK 把 6 层 × 5 行 × 14 列 × 2 字节 = **840 字节**键位表存在 EEPROM 的 `EECONFIG_SIZE`（36）之后，宏缓冲区 148 字节在后，总计 1024 字节。
+- `keymaps[8]` 只保留 6 层（QMK 静态断言要求 flash 层数 ≤ 动态层数），作为首次初始化 / `dynamic_keymap_reset()` 的默认键位。
+- `xd60_dk_init()` 在启动时检查 EECONFIG 的 `keyboard` 字段（`eeconfig_read_kb()`）是否等于 `0x58444B31`：
+  - 不等于（首次刷入本固件，或 EEPROM 被擦除）：调用 `dynamic_keymap_reset()` 用 flash 的 `keymaps` 填充 EEPROM，并写入标记；
+  - 等于：保留 EEPROM 中已有的实时键位，不动用户改动。
+  标记放在 `keyboard` 字段，不影响 `effects.h` 存在 `user` 字段里的灯效设置。
+- 改一个键：`dynamic_keymap_set_keycode(layer, row, col, kc)` 调用 `eeprom_update_byte` 写 2 字节（约 7ms），键位查找经 `keymap_key_to_keycode → keycode_at_keymap_location → nvm_dynamic_keymap_read_keycode` 立即生效，无需重启。
 
 ## 复现编译
 
@@ -15,7 +27,7 @@
 
 1. 准备 QMK 源码树（`qmk_firmware/`，对应 `xiudi/xd60/rev2`）。
 2. 把本目录文件复制到 `keyboards/xiudi/xd60/keymaps/classic/`：
-   `keymap.c`、`effects.h`、`frame.h`、`rules.mk`。
+   `keymap.c`、`config.h`、`effects.h`、`frame.h`、`rules.mk`。
 3. 编译：
 
    ```bash
@@ -23,10 +35,13 @@
    ```
 
    得到 `xiudi_xd60_rev2_classic.hex`，即本项目的 `base.hex`
-   （SHA-256：`a912907a28afa5e6e6822c3c302b8d863dfafad2f08a227c2d6b119259ed6d95`）。
+   （SHA-256：`f7d812233d95237eb4b23359b37a79bfef6265773951483695ab5267494bb8a1`，21744 / 28672 字节）。
 
-> 说明：QMK 的 `keymaps` 符号位于 `0xAC`、大小 1120 字节（8 层 × 5 行 × 14 列 × 2 字节）。
-> 配置器运行时只替换 `base.hex` 里的这段键位表，其余程序字节保持 `base.hex` 原样；
+   > 在 Git Bash 等命令行长度受限（约 8 KB 的 msys sh）的环境里，如果报 `obj.txt` 的
+   > `unexpected EOF`，可加 `INTERMEDIATE_OUTPUT=q`（或更短的构建目录）缩短命令行。
+
+> 说明：`keymaps` 符号位于 `0xAC`、大小 840 字节（6 层 × 5 行 × 14 列 × 2 字节）。
+> 配置器烧录时只替换 `base.hex` 里的这段键位表（默认键位），其余程序字节保持 `base.hex` 原样；
 > 因此删改 `keymap.c` 里的代码后要同步更新配置器的 `base.hex`，若 `keymaps` 地址变化还需更新
 > `xd60_configurator.pyw` 的 `KEYMAP_OFFSET`。
 
@@ -36,8 +51,12 @@
 | --- | --- | --- |
 | 键盘 → 电脑 | `58 D6 01 <层号> <layer_state 4B>` | 切层时主动上报 / 查询回复 |
 | 电脑 → 键盘 | `58 D6 02` | 查询当前层 |
-| 电脑 → 键盘 | `58 D6 05 <off_lo> <off_hi>` | 读取键位表（从字节偏移 `off` 起 24 字节） |
-| 键盘 → 电脑 | `58 D6 06 <off_lo> <off_hi> <total_lo> <total_hi> <24B 数据>` | 键位表分块回复；`total = 1120` |
+| 电脑 → 键盘 | `58 D6 03` | 查询固件能力 |
+| 键盘 → 电脑 | `58 D6 04 <proto=1> <layers=6> <rows=5> <cols=14> <flags=0x01>` | `flags bit0 = 支持 EEPROM 动态键位表实时写入` |
+| 电脑 → 键盘 | `58 D6 05 <off_lo> <off_hi>` | 从 EEPROM 动态键位表读 24 字节 |
+| 键盘 → 电脑 | `58 D6 06 <off_lo> <off_hi> <total_lo> <total_hi> <24B 数据>` | 分块回复；`total = 840` |
+| 电脑 → 键盘 | `58 D6 0A <layer> <row> <col> <kc_lo> <kc_hi>` | 实时写入单个键位到 EEPROM |
+| 键盘 → 电脑 | `58 D6 0A <ok>` | `1` 成功 / `0` 参数错误（层/行/列越界） |
 | 电脑 → 键盘 | `58 D6 08` | 取出按键测试事件队列（最多 28 个事件） |
 | 键盘 → 电脑 | `58 D6 07 <count> <event…>` | `event = ((row*14 + col) << 1) | 按下?1:0` |
 | 电脑 → 键盘 | `58 D6 09` | 清空按键测试事件队列 |
