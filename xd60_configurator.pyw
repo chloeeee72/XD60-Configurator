@@ -1152,12 +1152,25 @@ class LayerSync(threading.Thread):
         self._cmd_q.put(('live', meta, list(writes)))
         self._evt.set()
 
+    def _wait_report(self, h, want_type, timeout_ms=500):
+        """读一帧回复；跳过类型不符的主动上报（例如切层时的 0x01 层级报告），直到等到想要的回复或超时"""
+        deadline = time.time() + timeout_ms / 1000.0
+        while True:
+            remain = int((deadline - time.time()) * 1000)
+            if remain <= 0:
+                return None
+            rep = _extract_report(_hid_read_timeout(h, 33, max(10, remain)))
+            if rep is None:
+                return None
+            if len(rep) >= 3 and rep[2] == want_type:
+                return rep
+
     def _request_caps(self, h, timeout_ms=250):
         """查询固件能力：58 D6 03 -> 58 D6 04 <proto> <layers> <rows> <cols> <flags>"""
         if not self._send_cmd(h, bytes([0x58, 0xD6, 0x03]), timeout_ms):
             return None
-        rep = _extract_report(_hid_read_timeout(h, 33, timeout_ms))
-        if rep and len(rep) >= 8 and rep[2] == 0x04:
+        rep = self._wait_report(h, 0x04, timeout_ms)
+        if rep and len(rep) >= 8:
             return {'proto': rep[3], 'layers': rep[4], 'rows': rep[5], 'cols': rep[6], 'flags': rep[7]}
         return None
 
@@ -1171,8 +1184,8 @@ class LayerSync(threading.Thread):
             payload = bytes([0x58, 0xD6, 0x0A, layer & 0xFF, row & 0xFF, col & 0xFF, kc & 0xFF, (kc >> 8) & 0xFF])
             if not self._send_cmd(h, payload, 300):
                 return False
-            rep = _extract_report(_hid_read_timeout(h, 33, 400))
-            if not rep or len(rep) < 4 or rep[2] != 0x0A or rep[3] != 1:
+            rep = self._wait_report(h, 0x0A, 500)
+            if not rep or len(rep) < 4 or rep[3] != 1:
                 return False
         return True
 
@@ -1192,8 +1205,8 @@ class LayerSync(threading.Thread):
     def _request_layer(self, h, timeout_ms=250):
         if not self._send_cmd(h, bytes([0x58, 0xD6, 0x02]), timeout_ms):
             return None
-        rep = _extract_report(_hid_read_timeout(h, 33, timeout_ms))
-        if rep and len(rep) >= 4 and rep[2] == 0x01:
+        rep = self._wait_report(h, 0x01, timeout_ms)
+        if rep and len(rep) >= 4:
             return rep[3]
         return None
 
@@ -1206,8 +1219,8 @@ class LayerSync(threading.Thread):
             payload = bytes([0x58, 0xD6, 0x05, off & 0xFF, (off >> 8) & 0xFF])
             if not self._send_cmd(h, payload, 300):
                 return None
-            rep = _extract_report(_hid_read_timeout(h, 33, 500))
-            if not rep or len(rep) < 7 or rep[2] != 0x06:
+            rep = self._wait_report(h, 0x06, 500)
+            if not rep or len(rep) < 7:
                 return None
             r_off = rep[3] | (rep[4] << 8)
             r_total = rep[5] | (rep[6] << 8)
@@ -1230,8 +1243,8 @@ class LayerSync(threading.Thread):
         """按键测试：取一次矩阵事件队列（键盘总会有回复；旧固件没有这条命令会超时返回 None）"""
         if not self._send_cmd(h, bytes([0x58, 0xD6, 0x08]), timeout_ms):
             return None
-        rep = _extract_report(_hid_read_timeout(h, 33, timeout_ms))
-        if not rep or len(rep) < 4 or rep[2] != 0x07:
+        rep = self._wait_report(h, 0x07, timeout_ms)
+        if not rep or len(rep) < 4:
             return None
         return _parse_key_events_report(rep) or []
 
@@ -2887,7 +2900,8 @@ class App(object):
                     '键盘没有返回配置数据。\n\n可能原因：\n· 键盘里的固件较旧——请先点一次「烧录固件到键盘」更新固件\n· USB 线松动，请检查后重试',
                     parent=self.root)
             return
-        vals = struct.unpack_from('<%dH' % (LAYERS * MATRIX_SIZE), data, 0)
+        # 键盘动态键位表（EEPROM / QMK dynamic_keymap_get_buffer）按大端存放键码：高字节在前
+        vals = struct.unpack_from('>%dH' % (LAYERS * MATRIX_SIZE), data, 0)
 
         def mat(L, r, c):
             return vals[L * MATRIX_SIZE + r * COLS + c] & 0xFFFF
