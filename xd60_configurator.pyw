@@ -77,6 +77,8 @@ LIGHT = {
     'WARN_BG': '#FFFBEB', 'WARN_BORDER': '#FCD34D', 'WARN_FG': '#78350F', 'KEY_HOVER_BORDER': '#93C5FD',
     'KEY_SELECTED_BG': '#EFF6FF', 'DISABLED_FG': '#BFDBFE', 'LEGEND_FG': '#94A3B8', 'DEV_OFF': '#94A3B8',
     'TAB_OFF_BG': '#E2E8F0', 'TAB_OFF_FG': '#334155', 'TAB_OFF_HOVER': '#CBD5E1',
+    'TILE_ACTIVE_BG': '#EFF6FF', 'TILE_ACTIVE_BORDER': '#2563EB', 'TILE_ACTIVE_TITLE': '#1D4ED8',
+    'TILE_ACTIVE_DESC': '#334155', 'SOFT_BG': '#F1F5F9',
 }
 DARK = {
     'BG': '#0F172A', 'CARD': '#1E293B', 'BORDER': '#334155', 'TEXT': '#F1F5F9', 'TEXT2': '#CBD5E1',
@@ -90,6 +92,8 @@ DARK = {
     'WARN_BG': '#3A2A0A', 'WARN_BORDER': '#B45309', 'WARN_FG': '#FDE68A', 'KEY_HOVER_BORDER': '#60A5FA',
     'KEY_SELECTED_BG': '#1E3A8A', 'DISABLED_FG': '#BFDBFE', 'LEGEND_FG': '#94A3B8', 'DEV_OFF': '#94A3B8',
     'TAB_OFF_BG': '#334155', 'TAB_OFF_FG': '#E2E8F0', 'TAB_OFF_HOVER': '#475569',
+    'TILE_ACTIVE_BG': '#1E3A8A', 'TILE_ACTIVE_BORDER': '#60A5FA', 'TILE_ACTIVE_TITLE': '#FFFFFF',
+    'TILE_ACTIVE_DESC': '#BFDBFE', 'SOFT_BG': '#172033',
 }
 THEME = 'light'
 PALETTE = dict(LIGHT)
@@ -406,6 +410,81 @@ def key_colors(code):
     return pal['normal']
 
 
+# 按键测试：按点击次数逐级加深的蓝色色阶（1 次最浅，6 次及以上最深）
+TEST_RAMPS = {
+    'light': [
+        ('#DBEAFE', '#1E40AF', '#93C5FD'),
+        ('#BFDBFE', '#1E3A8A', '#60A5FA'),
+        ('#93C5FD', '#1E3A8A', '#3B82F6'),
+        ('#60A5FA', '#FFFFFF', '#3B82F6'),
+        ('#3B82F6', '#FFFFFF', '#1D4ED8'),
+        ('#1D4ED8', '#FFFFFF', '#1E3A8A'),
+    ],
+    'dark': [
+        ('#1E3A5F', '#DBEAFE', '#60A5FA'),
+        ('#1E3A8A', '#DBEAFE', '#93C5FD'),
+        ('#1E40AF', '#EFF6FF', '#93C5FD'),
+        ('#1D4ED8', '#FFFFFF', '#BFDBFE'),
+        ('#2563EB', '#FFFFFF', '#DBEAFE'),
+        ('#3B82F6', '#FFFFFF', '#EFF6FF'),
+    ],
+}
+
+
+def test_key_colors(count):
+    """按键测试用：按点击次数返回 (背景, 文字, 边框)"""
+    ramp = TEST_RAMPS.get(THEME, TEST_RAMPS['light'])
+    idx = max(0, min(len(ramp) - 1, int(count) - 1))
+    return ramp[idx]
+
+
+# ---------------------------------------------------------------- 灯光配置（键盘 EEPROM 中的灯光状态）
+LIGHT_DEFAULT = {'enabled': True, 'level': 6, 'group': 0, 'mode': 0, 'reaction': 0, 'tempo': 0}
+LIGHT_MODES = [
+    ('常亮', '稳定长亮，不闪不跳'),
+    ('柔和呼吸', '平滑的呼吸渐亮渐暗'),
+    ('双心跳', '两下短促脉冲，像心跳'),
+    ('涟漪', '连续几圈渐弱的脉冲'),
+]
+LIGHT_REACTIONS = [
+    ('轻触即亮', '按住按键时亮，松开熄灭'),
+    ('余辉渐暗', '按下全亮，松手后慢慢变暗'),
+    ('蓄力叠加', '连按会越来越亮，停下渐暗'),
+    ('反相', '平时常亮，按键时熄灭一下'),
+    ('空闲呼吸', '一段时间不按才慢慢呼吸'),
+    ('单次强调', '每按一下播放一段灯语'),
+]
+LIGHT_TEMPOS = [('慢', 2), ('中', 0), ('快', 1)]     # (名称, 固件 tempo 值)
+
+
+def normalize_light(data):
+    """把任意灯光配置整理成合法字典（字段：enabled/level/group/mode/reaction/tempo）"""
+    out = dict(LIGHT_DEFAULT)
+    if not isinstance(data, dict):
+        return out
+    try:
+        if 'enabled' in data:
+            out['enabled'] = bool(data.get('enabled'))
+        lv = data.get('level')
+        if isinstance(lv, int) and not isinstance(lv, bool) and 1 <= lv <= 6:
+            out['level'] = lv
+        gp = data.get('group')
+        if isinstance(gp, int) and not isinstance(gp, bool) and gp in (0, 1):
+            out['group'] = gp
+        md = data.get('mode')
+        if isinstance(md, int) and not isinstance(md, bool) and 0 <= md < len(LIGHT_MODES):
+            out['mode'] = md
+        rc = data.get('reaction')
+        if isinstance(rc, int) and not isinstance(rc, bool) and 0 <= rc < len(LIGHT_REACTIONS):
+            out['reaction'] = rc
+        tp = data.get('tempo')
+        if isinstance(tp, int) and not isinstance(tp, bool) and 0 <= tp <= 2:
+            out['tempo'] = tp
+    except Exception:
+        pass
+    return out
+
+
 # 键盘捕获：Windows 虚拟键码 -> QMK 键码
 VK_TO_QMK = {
     0x08: 0x002A, 0x09: 0x002B, 0x0D: 0x0028, 0x13: 0x0048, 0x14: 0x0039, 0x1B: 0x0029, 0x20: 0x002C,
@@ -460,7 +539,8 @@ DEFAULT_LAYER_NAMES = ['基础层', 'Fn 层', '第 3 层', '第 4 层', '第 5 �
 def default_config():
     layers = [list(DEFAULT_LAYER0), list(DEFAULT_LAYER1)]
     layers += [[0x0001] * 67 for _ in range(LAYERS - 2)]
-    return {'version': 1, 'layout': '65key', 'layers': layers, 'layer_names': list(DEFAULT_LAYER_NAMES)}
+    return {'version': 1, 'layout': '65key', 'layers': layers, 'layer_names': list(DEFAULT_LAYER_NAMES),
+            'light': dict(LIGHT_DEFAULT)}
 
 
 def normalize_config(data):
@@ -491,7 +571,8 @@ def normalize_config(data):
             if not nm:
                 nm = DEFAULT_LAYER_NAMES[i]
             names.append(nm)
-        return {'version': 1, 'layout': layout, 'layers': out, 'layer_names': names}
+        return {'version': 1, 'layout': layout, 'layers': out, 'layer_names': names,
+                'light': normalize_light(data.get('light'))}
     except Exception:
         return None
 
@@ -1123,6 +1204,8 @@ class LayerSync(threading.Thread):
       'keys'     [(row, col, pressed), ...]          按键测试事件
       'keymap'   bytes（键盘键位表）或 None            回读结果
       'live'     (meta, ok, count)                   实时写入结果
+      'light'    {'enabled','level','group','mode','reaction','tempo'} 或 None   读取灯光配置
+      'light_set' (state, ok)                        写入灯光配置结果
       'testfail' True                                键盘不响应按键测试（多半是旧固件）
     """
 
@@ -1150,6 +1233,16 @@ class LayerSync(threading.Thread):
     def request_live_write(self, writes, meta=None):
         """把一批键位实时写入键盘 EEPROM；writes = [(layer,row,col,keycode), ...]"""
         self._cmd_q.put(('live', meta, list(writes)))
+        self._evt.set()
+
+    def request_light_get(self):
+        """读取键盘当前的灯光配置"""
+        self._cmd_q.put(('light_get',))
+        self._evt.set()
+
+    def request_light_set(self, state):
+        """把灯光配置写入键盘（EEPROM 持久化）"""
+        self._cmd_q.put(('light_set', dict(state)))
         self._evt.set()
 
     def _wait_report(self, h, want_type, timeout_ms=500):
@@ -1239,6 +1332,29 @@ class LayerSync(threading.Thread):
             return None
         return bytes(out[:total])
 
+    def _read_light(self, h):
+        """读取灯光状态：58 D6 0B -> 58 D6 0C <enabled> <level> <group> <mode> <reaction> <tempo>"""
+        if not self._send_cmd(h, bytes([0x58, 0xD6, 0x0B]), 300):
+            return None
+        rep = self._wait_report(h, 0x0C, 500)
+        if not rep or len(rep) < 9:
+            return None
+        return {'enabled': bool(rep[3]), 'level': rep[4], 'group': rep[5],
+                'mode': rep[6], 'reaction': rep[7], 'tempo': rep[8]}
+
+    def _write_light(self, h, state):
+        """写入灯光状态：58 D6 0D <enabled> <level> <group> <mode> <reaction> <tempo> -> 58 D6 0D <ok>"""
+        try:
+            st = normalize_light(state)
+            payload = bytes([0x58, 0xD6, 0x0D, 1 if st['enabled'] else 0, st['level'], st['group'],
+                             st['mode'], st['reaction'], st['tempo']])
+        except Exception:
+            return False
+        if not self._send_cmd(h, payload, 400):
+            return False
+        rep = self._wait_report(h, 0x0D, 700)
+        return bool(rep and len(rep) >= 4 and rep[3] == 1)
+
     def _poll_events(self, h, timeout_ms=120):
         """按键测试：取一次矩阵事件队列（键盘总会有回复；旧固件没有这条命令会超时返回 None）"""
         if not self._send_cmd(h, bytes([0x58, 0xD6, 0x08]), timeout_ms):
@@ -1283,6 +1399,14 @@ class LayerSync(threading.Thread):
                     writes = cmd[2] if len(cmd) > 2 else []
                     ok = self._write_keys(h, writes)
                     self.on_event('live', (meta, ok, len(writes)))
+                    continue
+                if isinstance(cmd, tuple) and cmd and cmd[0] == 'light_get':
+                    self.on_event('light', self._read_light(h))
+                    continue
+                if isinstance(cmd, tuple) and cmd and cmd[0] == 'light_set':
+                    state = cmd[1] if len(cmd) > 1 else None
+                    ok = self._write_light(h, state) if isinstance(state, dict) else False
+                    self.on_event('light_set', (state, ok))
                     continue
                 # 2) 按键测试模式切换
                 if self._test != test_active:
@@ -1343,8 +1467,10 @@ class KBDLLHOOKSTRUCT(ctypes.Structure):
                 ('time', wt.DWORD), ('dwExtraInfo', ctypes.c_void_p)]
 
 
-# ---------------------------------------------------------------- 按键设置对话框
-class KeyDialog(object):
+# ---------------------------------------------------------------- 按键编辑侧栏（内嵌在主窗口中，不是弹窗）
+class KeyEditor(object):
+    """在主窗口右侧栏展开的按键编辑面板：按键捕获 / 层级入口 / 列表选择"""
+
     def __init__(self, parent, app, slot):
         import tkinter as tk
         from tkinter import ttk
@@ -1352,136 +1478,135 @@ class KeyDialog(object):
         self.ttk = ttk
         self.app = app
         self.slot = slot
-        self.result = None
         self.capturing = False
         self.hook = None
         self.hook_proc = None
         self._user32 = None
-
-        r, c = SLOT_MATRIX[slot]
-        self.win = tk.Toplevel(parent)
-        self.win.title('设置按键 — %s' % LEGENDS[slot])
-        self.win.configure(bg=BG)
-        self.win.resizable(False, False)
-        wa_l, wa_t, wa_r, wa_b = work_area(parent)
-        avail_h = max(560, wa_b - wa_t - 24)
-        w = min(840, max(600, wa_r - wa_l - 20))
-        h = min(930, avail_h)
-        self.list_rows = max(4, min(9, 9 - max(0, (930 - h) // 24)))
-        px = parent.winfo_rootx() + max(0, (parent.winfo_width() - w) // 2)
-        py = parent.winfo_rooty() + max(0, (parent.winfo_height() - h) // 2)
-        px = max(wa_l, min(px, wa_r - w))
-        py = max(wa_t, min(py, wa_b - h))
-        self.win.geometry('%dx%d+%d+%d' % (w, h, px, py))
-        self.win.transient(parent)
-        self.win.grab_set()
+        self._esc_id = None
+        self.frame = tk.Frame(parent, bg=BG)
+        self._build()
         try:
-            if os.path.exists(ICON_PATH):
-                self.win.iconbitmap(ICON_PATH)
+            self._esc_id = self.app.root.bind('<Escape>', self._on_esc, add='+')
+        except Exception:
+            self._esc_id = None
+        try:
+            self.frame.after(80, self._focus)
         except Exception:
             pass
-        self.win.protocol('WM_DELETE_WINDOW', self.on_cancel)
-        self.win.bind('<Escape>', lambda e: self.on_cancel())
-        self._build()
-        self.win.after(60, self._focus)
 
     def _focus(self):
         try:
-            self.win.focus_force()
+            self.frame.focus_set()
         except Exception:
             pass
 
+    def _on_esc(self, _e=None):
+        if not self.capturing:
+            self.on_cancel()
+            return 'break'
+        return None
+
     def _build(self):
         tk = self.tk
+        app = self.app
         slot = self.slot
         r, c = SLOT_MATRIX[slot]
-        head = tk.Frame(self.win, bg=CARD)
+        body = self.frame
+
+        head = tk.Frame(body, bg=BG)
         head.pack(fill='x')
-        tk.Label(head, text='设置按键：%s' % LEGENDS[slot], bg=CARD, fg=TEXT, font=F(14, True)).pack(anchor='w', padx=20, pady=(14, 0))
-        tk.Label(head, text='矩阵 [%d,%d]  ·  当前层：%s' % (r, c, self.app.layer_name(self.app.layer)), bg=CARD, fg=MUTED,
-                 font=F(9)).pack(anchor='w', padx=20, pady=(2, 12))
+        tk.Label(head, text='编辑按键：%s' % LEGENDS[slot], bg=BG, fg=TEXT, font=F(12, True)).pack(side='left')
+        tk.Button(head, text='关闭', font=F(8), relief='flat', bg=BTN_BG, fg=TEXT2, activebackground=BTN_HOVER,
+                  activeforeground=TEXT, padx=9, pady=2, cursor='hand2', bd=0, command=self.on_cancel).pack(side='right')
+        tk.Label(body, text='矩阵 [%d,%d]  ·  当前层：%s' % (r, c, app.layer_name(app.layer)), bg=BG, fg=MUTED,
+                 font=F(8)).pack(anchor='w', pady=(0, 4))
 
-        body = tk.Frame(self.win, bg=BG)
-        body.pack(fill='both', expand=True, padx=16, pady=12)
+        # 当前功能（单行紧凑）
+        cur_card = tk.Frame(body, bg=CARD, highlightbackground=BORDER, highlightthickness=1)
+        cur_card.pack(fill='x', pady=(0, 5))
+        cur_in = tk.Frame(cur_card, bg=CARD)
+        cur_in.pack(fill='x', padx=12, pady=5)
+        code = app.cfg['layers'][app.layer][slot]
+        tk.Label(cur_in, text='当前：%s — %s' % (kc_label(code), kc_desc(code)), bg=CARD, fg=TEXT,
+                 font=F(9, True), anchor='w', justify='left', wraplength=400).pack(fill='x')
 
-        cur = tk.Frame(body, bg=BG)
-        cur.pack(fill='x', pady=(0, 8))
-        tk.Label(cur, text='当前功能：', bg=BG, fg=MUTED, font=F(10)).pack(side='left')
-        code = self.app.cfg['layers'][self.app.layer][slot]
-        tk.Label(cur, text='%s  —  %s' % (kc_label(code), kc_desc(code)), bg=BG, fg=TEXT, font=F(11, True)).pack(side='left')
-
+        # 按键捕获
         cap_card = tk.Frame(body, bg=CARD, highlightbackground=BORDER, highlightthickness=1)
-        cap_card.pack(fill='x', pady=(0, 10))
-        tk.Label(cap_card, text='① 直接按键盘上的键（最快）', bg=CARD, fg=TEXT, font=F(10, True)).pack(anchor='w', padx=14, pady=(10, 6))
+        cap_card.pack(fill='x', pady=(0, 5))
+        tk.Label(cap_card, text='① 按下新的功能键（最快）', bg=CARD, fg=TEXT, font=F(9, True)).pack(
+            anchor='w', padx=12, pady=(5, 3))
         self.cap_box = tk.Frame(cap_card, bg=CAP_BG, highlightbackground=CAP_BORDER, highlightthickness=2, cursor='hand2')
-        self.cap_box.pack(fill='x', padx=14, pady=(0, 12))
+        self.cap_box.pack(fill='x', padx=12, pady=(0, 7))
         self.cap_lbl = tk.Label(self.cap_box, text='点这里，然后按下你想要的功能键', bg=CAP_BG, fg=CAP_FG,
-                                font=F(12, True), cursor='hand2', pady=14)
+                                font=F(9, True), cursor='hand2', pady=6)
         self.cap_lbl.pack(fill='x')
         for wdg in (self.cap_box, self.cap_lbl):
             wdg.bind('<Button-1>', lambda e: self.toggle_capture())
 
-        # 快速层级入口：把当前键设为进入某一层的键
+        # 快速层级入口
         lay_card = tk.Frame(body, bg=CARD, highlightbackground=PURPLE_BORDER, highlightthickness=1)
-        lay_card.pack(fill='x', pady=(0, 10))
-        tk.Label(lay_card, text='层级入口（把当前键设成进入某一层的键）', bg=CARD, fg=TEXT,
-                 font=F(10, True)).pack(anchor='w', padx=14, pady=(10, 4))
+        lay_card.pack(fill='x', pady=(0, 5))
+        tk.Label(lay_card, text='② 设为层级入口（进入指定层）', bg=CARD, fg=TEXT, font=F(9, True)).pack(
+            anchor='w', padx=12, pady=(5, 3))
         lrow = tk.Frame(lay_card, bg=CARD)
-        lrow.pack(fill='x', padx=14, pady=(0, 10))
-        tk.Label(lrow, text='目标层', bg=CARD, fg=MUTED, font=F(9)).pack(side='left')
-        self.target_layer_var = tk.StringVar(value='%d %s' % (2, self.app.layer_name(2)))
+        lrow.pack(fill='x', padx=12, pady=(0, 2))
+        self.target_layer_var = tk.StringVar(value='%d %s' % (2, app.layer_name(2)))
         self.target_layer_box = self.ttk.Combobox(
-            lrow, textvariable=self.target_layer_var, state='readonly', width=9, font=F(10), style='XD.TCombobox',
-            values=['%d %s' % (i, self.app.layer_name(i)) for i in range(LAYERS)])
-        self.target_layer_box.pack(side='left', padx=(6, 12))
+            lrow, textvariable=self.target_layer_var, state='readonly', width=7, font=F(8), style='XD.TCombobox',
+            values=['%d %s' % (i, app.layer_name(i)) for i in range(LAYERS)])
+        self.target_layer_box.pack(side='left', padx=(0, 5))
         for text, base in [('MO 按住', 0x5220), ('TG 切换', 0x5260), ('TO 直达', 0x5200), ('OSL 单次', 0x5280)]:
-            tk.Button(lrow, text=text, font=F(9, True), relief='flat', bg=LAYER_BTN_BG, fg=LAYER_BTN_FG,
-                      activebackground=LAYER_BTN_HOVER, activeforeground=LAYER_BTN_ACTIVE_FG, padx=10, pady=5, cursor='hand2',
-                      command=lambda b=base: self.apply_layer(b)).pack(side='left', padx=(0, 6))
-        tk.Label(lay_card, text='例：Menu 设成 MO(2) → 目标层选「2 第 3 层」→ 点「MO 按住」。按住 Menu 时进入第 3 层。',
-                 bg=CARD, fg=MUTED, font=F(9)).pack(anchor='w', padx=14, pady=(0, 10))
+            tk.Button(lrow, text=text, font=F(8, True), relief='flat', bg=LAYER_BTN_BG, fg=LAYER_BTN_FG,
+                      activebackground=LAYER_BTN_HOVER, activeforeground=LAYER_BTN_ACTIVE_FG, padx=4, pady=3,
+                      cursor='hand2', bd=0, command=lambda b=base: self.apply_layer(b)).pack(side='left', padx=(0, 3))
+        tk.Label(lay_card, text='例：Menu → 第 3 层 → MO 按住（按住时进入）', bg=CARD, fg=MUTED,
+                 font=F(8)).pack(anchor='w', padx=12, pady=(0, 5))
 
+        # 底部按钮（先占住底部，窗口较矮时也始终可见）
+        btns = tk.Frame(body, bg=BG)
+        btns.pack(side='bottom', fill='x', pady=(6, 0))
+        for text, cmd in [('透明 ▽', lambda: self.apply(0x0001)), ('空 ×', lambda: self.apply(0x0000))]:
+            tk.Button(btns, text=text, font=F(9), relief='flat', bg=BTN_BG, fg=TEXT2, activebackground=BTN_HOVER,
+                      padx=9, pady=4, cursor='hand2', bd=0, command=cmd).pack(side='left', padx=(0, 6))
+        tk.Button(btns, text='确定', font=F(9, True), relief='flat', bg=ACCENT, fg='white', activebackground=ACCENT_HOVER,
+                  activeforeground='white', padx=20, pady=4, cursor='hand2', bd=0, command=self.on_ok).pack(side='right')
+        tk.Button(btns, text='取消', font=F(9), relief='flat', bg=BTN_BG, fg=TEXT2, activebackground=BTN_HOVER,
+                  activeforeground=TEXT, padx=14, pady=4, cursor='hand2', bd=0, command=self.on_cancel).pack(
+            side='right', padx=(0, 6))
+
+        # 列表选择
         list_card = tk.Frame(body, bg=CARD, highlightbackground=BORDER, highlightthickness=1)
         list_card.pack(fill='both', expand=True)
-        tk.Label(list_card, text='② 或者从列表里选', bg=CARD, fg=TEXT, font=F(10, True)).pack(anchor='w', padx=14, pady=(10, 6))
+        tk.Label(list_card, text='③ 或从列表里选择', bg=CARD, fg=TEXT, font=F(9, True)).pack(
+            anchor='w', padx=12, pady=(5, 3))
         filt = tk.Frame(list_card, bg=CARD)
-        filt.pack(fill='x', padx=14, pady=(0, 6))
+        filt.pack(fill='x', padx=12, pady=(0, 4))
         self.cat_var = tk.StringVar(value='常用')
-        self.cat_box = self.ttk.Combobox(filt, textvariable=self.cat_var, values=CATEGORIES, state='readonly', width=10,
-                                         font=F(10), style='XD.TCombobox')
+        self.cat_box = self.ttk.Combobox(filt, textvariable=self.cat_var, values=CATEGORIES, state='readonly', width=8,
+                                         font=F(8), style='XD.TCombobox')
         self.cat_box.pack(side='left')
         self.cat_box.bind('<<ComboboxSelected>>', lambda e: self.refresh_list())
-        tk.Label(filt, text='搜索（所有分类）', bg=CARD, fg=MUTED, font=F(9)).pack(side='left', padx=(10, 4))
+        tk.Label(filt, text='搜索', bg=CARD, fg=MUTED, font=F(8)).pack(side='left', padx=(6, 3))
         self.search_var = tk.StringVar()
-        ent = tk.Entry(filt, textvariable=self.search_var, font=F(10), relief='flat', bd=0, bg=INPUT_BG, fg=TEXT,
+        ent = tk.Entry(filt, textvariable=self.search_var, font=F(8), relief='flat', bd=0, bg=INPUT_BG, fg=TEXT,
                        insertbackground=ACCENT, highlightthickness=1, highlightbackground=BORDER, highlightcolor=ACCENT)
-        ent.pack(side='left', fill='x', expand=True, ipady=4)
+        ent.pack(side='left', fill='x', expand=True, ipady=2)
         self.search_var.trace_add('write', lambda *a: self.refresh_list())
 
         lf = tk.Frame(list_card, bg=CARD)
-        lf.pack(fill='both', expand=True, padx=14, pady=(0, 10))
+        lf.pack(fill='both', expand=True, padx=12, pady=(0, 3))
         sb = self.ttk.Scrollbar(lf, orient='vertical', style='XD.Vertical.TScrollbar')
         sb.pack(side='right', fill='y')
-        self.lb = tk.Listbox(lf, font=F(10), activestyle='none', relief='flat', highlightthickness=1,
+        self.lb = tk.Listbox(lf, font=F(9), activestyle='none', relief='flat', highlightthickness=1,
                              bg=INPUT_BG, fg=TEXT, highlightbackground=BORDER, highlightcolor=ACCENT,
                              selectbackground=LIST_SELECT_BG, selectforeground=TEXT,
-                             yscrollcommand=sb.set, height=getattr(self, 'list_rows', 9), exportselection=False)
+                             yscrollcommand=sb.set, height=6, exportselection=False)
         self.lb.pack(side='left', fill='both', expand=True)
         sb.config(command=self.lb.yview)
         self.lb.bind('<Double-Button-1>', lambda e: self.on_ok())
         self.lb.bind('<<ListboxSelect>>', lambda e: self._update_preview())
-        self.preview = tk.Label(list_card, text='', bg=CARD, fg=MUTED, font=F(9), anchor='w')
-        self.preview.pack(fill='x', padx=14, pady=(0, 8))
-
-        btns = tk.Frame(body, bg=BG)
-        btns.pack(fill='x', pady=(10, 0))
-        for text, cmd in [('设为透明 ▽', lambda: self.apply(0x0001)), ('设为空 ×', lambda: self.apply(0x0000))]:
-            tk.Button(btns, text=text, font=F(10), relief='flat', bg=BTN_BG, fg=TEXT2, activebackground=BTN_HOVER,
-                      padx=12, pady=7, cursor='hand2', command=cmd).pack(side='left', padx=(0, 8))
-        tk.Button(btns, text='取消', font=F(10), relief='flat', bg=BTN_BG, fg=TEXT2, activebackground=BTN_HOVER,
-                  padx=18, pady=7, cursor='hand2', command=self.on_cancel).pack(side='right')
-        tk.Button(btns, text='确定', font=F(10, True), relief='flat', bg=ACCENT, fg='white', activebackground=ACCENT_HOVER,
-                  activeforeground='white', padx=24, pady=7, cursor='hand2', command=self.on_ok).pack(side='right', padx=(0, 8))
+        self.preview = tk.Label(list_card, text='', bg=CARD, fg=MUTED, font=F(8), anchor='w')
+        self.preview.pack(fill='x', padx=12, pady=(0, 4))
 
         self.items = []
         self.refresh_list()
@@ -1492,7 +1617,6 @@ class KeyDialog(object):
         items = []
         for code, label, c, desc in KEYCODES:
             if q:
-                # 输入了搜索词：忽略分类，在所有分类里查找
                 hay = ('%s %s %04x' % (label, desc, code)).lower()
                 if q not in hay:
                     continue
@@ -1510,7 +1634,6 @@ class KeyDialog(object):
         self.preview.config(text='', fg=MUTED)
 
     def apply_layer(self, base):
-        """快速层级入口：base 为 0x5220(MO) / 0x5260(TG) / 0x5200(TO) / 0x5280(OSL)"""
         try:
             n = int(self.target_layer_var.get().split()[0])
         except Exception:
@@ -1533,26 +1656,14 @@ class KeyDialog(object):
         self.apply(self.items[sel[0]][0])
 
     def on_cancel(self):
-        self.result = None
         self.stop_capture()
-        self._destroy()
+        self.app.close_editor()
 
     def apply(self, code):
-        self.result = code
         self.stop_capture()
-        self._destroy()
+        self.app.apply_key_edit(self.slot, code)
 
-    def _destroy(self):
-        try:
-            self.win.grab_release()
-        except Exception:
-            pass
-        try:
-            self.win.destroy()
-        except Exception:
-            pass
-
-    # ---- 键盘捕获（低级键盘钩子）
+    # ---- 键盘捕获（低级键盘钩子；吞掉按下/松开，避免误输入或触发输入法）
     def toggle_capture(self):
         if self.capturing:
             self.stop_capture()
@@ -1561,7 +1672,7 @@ class KeyDialog(object):
         if self._install_hook():
             self.capturing = True
             self.cap_box.config(bg=CAP_ACTIVE_BG)
-            self.cap_lbl.config(text='请按下你想要的功能键…（再点这里可取消）', bg=CAP_ACTIVE_BG, fg=CAP_ACTIVE_FG)
+            self.cap_lbl.config(text='请按下你想要的功能键…（再点这里取消）', bg=CAP_ACTIVE_BG, fg=CAP_ACTIVE_FG)
 
     def _cap_idle(self):
         self.cap_box.config(bg=CAP_BG)
@@ -1584,20 +1695,24 @@ class KeyDialog(object):
                 return False
             return True
         except Exception as e:
-            self.cap_lbl.config(text='无法启用按键捕获：%s' % e, bg=DANGER_BG, fg=DANGER)
+            try:
+                self.cap_lbl.config(text='无法启用按键捕获：%s' % e, bg=DANGER_BG, fg=DANGER)
+            except Exception:
+                pass
             return False
 
     def _hook_cb(self, ncode, wparam, lparam):
-        if ncode == 0 and wparam in (0x0100, 0x0104):
-            try:
-                kb = ctypes.cast(lparam, ctypes.POINTER(KBDLLHOOKSTRUCT)).contents
-                vk = int(kb.vkCode)
-            except Exception:
-                vk = -1
-            try:
-                self.win.after(0, self._captured, vk)
-            except Exception:
-                pass
+        if ncode == 0 and wparam in (0x0100, 0x0101, 0x0104, 0x0105):
+            if wparam in (0x0100, 0x0104):
+                try:
+                    kb = ctypes.cast(lparam, ctypes.POINTER(KBDLLHOOKSTRUCT)).contents
+                    vk = int(kb.vkCode)
+                except Exception:
+                    vk = -1
+                try:
+                    self.frame.after(0, self._captured, vk)
+                except Exception:
+                    pass
             return 1
         try:
             return self._user32.CallNextHookEx(None, ncode, wparam, lparam)
@@ -1609,7 +1724,7 @@ class KeyDialog(object):
             return
         self.stop_capture()
         try:
-            if not self.win.winfo_exists():
+            if not self.frame.winfo_exists():
                 return
         except Exception:
             return
@@ -1628,6 +1743,19 @@ class KeyDialog(object):
             except Exception:
                 pass
             self.hook = None
+
+    def destroy(self):
+        self.stop_capture()
+        if self._esc_id is not None:
+            try:
+                self.app.root.unbind('<Escape>', self._esc_id)
+            except Exception:
+                pass
+            self._esc_id = None
+        try:
+            self.frame.destroy()
+        except Exception:
+            pass
 
 
 # ---------------------------------------------------------------- 重命名层级对话框
@@ -1894,6 +2022,18 @@ class App(object):
         self.flash_snapshot = load_flash_snapshot()
         self.ui_state = self._load_ui_state()
         self.help_open = bool(self.ui_state.get('help_open', False))
+        self.view = self.ui_state.get('view') if self.ui_state.get('view') in ('keys', 'lighting') else 'keys'
+        self.editor = None
+        self.test_counts = {}            # 按键测试：slot -> 已点击数
+        self._test_hook = None
+        self._test_hook_proc = None
+        self._test_user32 = None
+        self._old_imc = None
+        self._ime_hwnd = None
+        self.kb_light = None             # None=未知, True=固件支持灯光配置, False=固件较旧
+        self.light_state = normalize_light(self.cfg.get('light'))
+        self.light_dirty = False         # 本地灯光设置有改动尚未写入键盘
+        self._light_busy = False
         self.layer = 0
         saved_layer = self.ui_state.get('layer')
         if isinstance(saved_layer, int) and not isinstance(saved_layer, bool) and 0 <= saved_layer < LAYERS:
@@ -1963,6 +2103,7 @@ class App(object):
                 pass
         st['layer'] = int(self.layer)
         st['help_open'] = bool(getattr(self, 'help_open', False))
+        st['view'] = getattr(self, 'view', 'keys')
         self.ui_state = st
         save_json_file(UI_STATE_PATH, st)
 
@@ -2006,6 +2147,7 @@ class App(object):
         self.refresh_info()
         self.refresh_sync_status()
         self.update_device(self.device_state)
+        self._refresh_light_ui()
 
     # ---- 配置读写
     def _load_config(self):
@@ -2143,6 +2285,17 @@ class App(object):
         left.pack(side='left', padx=20, pady=12)
         tk.Label(left, text='XD60 键盘配置器', bg=CARD, fg=TEXT, font=F(15, True)).pack(anchor='w')
         tk.Label(left, text='点一下键位  →  按下想要的新功能键  →  自动写入键盘（无需烧录）', bg=CARD, fg=MUTED, font=F(9)).pack(anchor='w', pady=(2, 0))
+
+        # 顶部导航：按键配置 / 灯光效果（同窗口内切换独立页面，不是弹窗）
+        nav = tk.Frame(header, bg=CARD)
+        nav.pack(side='left', padx=(26, 0))
+        self.nav_keys_btn = tk.Button(nav, text='按键配置', font=F(10, True), relief='flat', bd=0, padx=15, pady=7,
+                                      cursor='hand2', command=lambda: self.switch_view('keys'))
+        self.nav_keys_btn.pack(side='left', padx=(0, 4))
+        self.nav_light_btn = tk.Button(nav, text='灯光效果', font=F(10, True), relief='flat', bd=0, padx=15, pady=7,
+                                       cursor='hand2', command=lambda: self.switch_view('lighting'))
+        self.nav_light_btn.pack(side='left')
+
         # 配置工具收进「更多」菜单，降低误点「恢复默认」的风险
         self.more_btn = tk.Menubutton(header, text='更多 ▾', font=F(9, True), bg=CARD, fg=TEXT2, activebackground=BTN_BG,
                                       activeforeground=TEXT, relief='flat', bd=0, highlightthickness=0,
@@ -2165,7 +2318,23 @@ class App(object):
         self._style_test_btn()
         tk.Frame(root, bg=BORDER, height=1).pack(fill='x')
 
-        bar = tk.Frame(root, bg=BG)
+        self.content = tk.Frame(root, bg=BG)
+        self.content.pack(fill='both', expand=True)
+        self.page_keys = tk.Frame(self.content, bg=BG)
+        self.page_light = tk.Frame(self.content, bg=BG)
+
+        self._build_keys_page(self.page_keys)
+        self._build_light_page(self.page_light)
+        self._apply_view()
+        try:
+            self.root.bind_all('<MouseWheel>', self._on_mousewheel)
+        except Exception:
+            pass
+
+    # ---- 「按键配置」页
+    def _build_keys_page(self, parent):
+        tk, ttk = self.tk, self.ttk
+        bar = tk.Frame(parent, bg=BG)
         bar.pack(fill='x', padx=16, pady=(12, 6))
         tk.Label(bar, text='配列', bg=BG, fg=TEXT, font=F(10, True)).pack(side='left')
         self.layout_var = tk.StringVar()
@@ -2184,26 +2353,26 @@ class App(object):
             b.bind('<Double-Button-1>', lambda e, i=i: self.rename_layer(i))
             self.tab_btns.append(b)
 
-        main = tk.Frame(root, bg=BG)
+        main = tk.Frame(parent, bg=BG)
         main.pack(fill='both', expand=True, padx=16, pady=(0, 12))
 
-        right = tk.Frame(main, bg=BG, width=330)
-        right.pack(side='right', fill='y', padx=(14, 0))
-        right.pack_propagate(False)
+        self.right_col = tk.Frame(main, bg=BG, width=330)
+        self.right_col.pack(side='right', fill='y', padx=(14, 0))
+        self.right_col.pack_propagate(False)
 
-        bottom = tk.Frame(right, bg=BG)
-        bottom.pack(side='bottom', fill='x')
-        self.flash_btn = tk.Button(bottom, text='烧录固件到键盘', bg=ACCENT, fg='white', activebackground=ACCENT_HOVER,
+        self.right_bottom = tk.Frame(self.right_col, bg=BG)
+        self.right_bottom.pack(side='bottom', fill='x')
+        self.flash_btn = tk.Button(self.right_bottom, text='烧录固件到键盘', bg=ACCENT, fg='white', activebackground=ACCENT_HOVER,
                                    activeforeground='white', font=F(13, True), relief='flat', bd=0, pady=7,
                                    cursor='hand2', command=self.on_flash, disabledforeground=DISABLED_FG)
         self.flash_btn.pack(fill='x')
-        self.sync_lbl = tk.Label(bottom, text='', bg=BG, fg=MUTED, font=F(9, True))
+        self.sync_lbl = tk.Label(self.right_bottom, text='', bg=BG, fg=MUTED, font=F(9, True))
         self.sync_lbl.pack(pady=(4, 0))
-        self.flash_note = tk.Label(bottom, text='改键实时写入键盘 · 仅更新/修复固件时才需烧录', bg=BG, fg=MUTED, font=F(9))
+        self.flash_note = tk.Label(self.right_bottom, text='改键实时写入键盘 · 仅更新/修复固件时才需烧录', bg=BG, fg=MUTED, font=F(9))
         self.flash_note.pack(pady=(2, 3))
 
         # 上层卡片区可纵向滚动（窗口矮或展开「怎么用」时自动出现滚动条），烧录按钮始终固定在最下面
-        self.right_area = tk.Frame(right, bg=BG)
+        self.right_area = tk.Frame(self.right_col, bg=BG)
         self.right_area.pack(side='top', fill='both', expand=True)
         self.right_area.grid_rowconfigure(0, weight=1)
         self.right_area.grid_columnconfigure(0, weight=1)
@@ -2218,6 +2387,7 @@ class App(object):
         self.right_canvas.bind('<Configure>', self._on_right_canvas_configure)
 
         self._build_help_card(self.right_inner)
+        self._build_test_card(self.right_inner)
 
         c = self._card(self.right_inner, '当前选中的键')
         self.sel_title = tk.Label(c, text='还没有选择键位', bg=CARD, fg=TEXT, font=F(11, True), anchor='w',
@@ -2251,8 +2421,334 @@ class App(object):
         self.canvas.bind('<Leave>', self.on_leave)
         self.canvas.bind('<Button-1>', self.on_click)
         self._apply_help_state()
+
+    # ---- 「灯光效果」独立页（同窗口内页面，不是弹窗）
+    def _light_card(self, parent, title, subtitle=''):
+        tk = self.tk
+        outer = tk.Frame(parent, bg=CARD, highlightbackground=BORDER, highlightthickness=1)
+        tk.Label(outer, text=title, bg=CARD, fg=TEXT, font=F(10, True)).pack(anchor='w', padx=14, pady=(7, 0))
+        if subtitle:
+            tk.Label(outer, text=subtitle, bg=CARD, fg=MUTED, font=F(8)).pack(anchor='w', padx=14, pady=(0, 0))
+        inner = tk.Frame(outer, bg=CARD)
+        inner.pack(fill='x', padx=14, pady=(5, 8))
+        return outer, inner
+
+    def _make_tile(self, parent, title, desc, command):
+        tk = self.tk
+        f = tk.Frame(parent, bg=CARD, highlightbackground=BORDER, highlightthickness=1, cursor='hand2')
+        t = tk.Label(f, text=title, bg=CARD, fg=TEXT, font=F(9, True), cursor='hand2')
+        t.pack(pady=(6, 0))
+        d = tk.Label(f, text=desc, bg=CARD, fg=MUTED, font=F(8), cursor='hand2', justify='center', wraplength=210)
+        d.pack(pady=(0, 6))
+        for w in (f, t, d):
+            w.bind('<Button-1>', lambda e, c=command: c())
+        return {'frame': f, 'title': t, 'desc': d}
+
+    def _style_tile(self, tile, active):
+        if active:
+            tile['frame'].config(bg=TILE_ACTIVE_BG, highlightbackground=TILE_ACTIVE_BORDER, highlightthickness=2)
+            tile['title'].config(bg=TILE_ACTIVE_BG, fg=TILE_ACTIVE_TITLE)
+            tile['desc'].config(bg=TILE_ACTIVE_BG, fg=TILE_ACTIVE_DESC)
+        else:
+            tile['frame'].config(bg=CARD, highlightbackground=BORDER, highlightthickness=1)
+            tile['title'].config(bg=CARD, fg=TEXT)
+            tile['desc'].config(bg=CARD, fg=MUTED)
+
+    def _build_light_page(self, parent):
+        tk, ttk = self.tk, self.ttk
+        wrap = tk.Frame(parent, bg=BG)
+        wrap.pack(fill='both', expand=True, padx=16, pady=(12, 12))
+        wrap.grid_rowconfigure(0, weight=1)
+        wrap.grid_columnconfigure(0, weight=1)
+        self.light_canvas = tk.Canvas(wrap, bg=BG, highlightthickness=0, bd=0)
+        self.light_canvas.grid(row=0, column=0, sticky='nsew')
+        self.light_sb = ttk.Scrollbar(wrap, orient='vertical', style='XD.Vertical.TScrollbar', command=self.light_canvas.yview)
+        self._light_sb_shown = False
+        inner = tk.Frame(self.light_canvas, bg=BG)
+        self.light_inner = inner
+        self._light_win = self.light_canvas.create_window((0, 0), window=inner, anchor='nw')
+        inner.bind('<Configure>', self._on_light_inner_configure)
+        self.light_canvas.bind('<Configure>', self._on_light_canvas_configure)
+
+        top = tk.Frame(inner, bg=BG)
+        top.pack(fill='x', pady=(0, 7))
+        tl = tk.Frame(top, bg=BG)
+        tl.pack(side='left')
+        tk.Label(tl, text='灯光效果', bg=BG, fg=TEXT, font=F(14, True)).pack(anchor='w')
+        tk.Label(tl, text='点一下设置就会立即写入键盘并记住 · 不需要烧录', bg=BG, fg=MUTED, font=F(9)).pack(anchor='w', pady=(1, 0))
+        self.light_status = tk.Label(top, text='', bg=BG, fg=MUTED, font=F(9, True))
+        self.light_status.pack(side='right', anchor='s', pady=(0, 2))
+
+        row = tk.Frame(inner, bg=BG)
+        row.pack(fill='x', pady=(0, 7))
+        row.grid_columnconfigure(0, weight=3, uniform='r1')
+        row.grid_columnconfigure(1, weight=2, uniform='r1')
+        outer0, in0 = self._light_card(row, '电源与亮度', '关闭后背光完全熄灭，设置会被记住')
+        outer0.grid(row=0, column=0, sticky='nsew', padx=(0, 6))
+        r0 = tk.Frame(in0, bg=CARD)
+        r0.pack(fill='x')
+        self.light_power_btn = tk.Button(r0, text='已开启', font=F(10, True), relief='flat', bd=0, padx=14, pady=3,
+                                         cursor='hand2', command=self.on_toggle_light_power)
+        self.light_power_btn.pack(side='left')
+        tk.Label(r0, text='亮度', bg=CARD, fg=MUTED, font=F(9)).pack(side='left', padx=(14, 4))
+        self.light_level_btns = []
+        for lv in range(1, 7):
+            b = tk.Button(r0, text=str(lv), width=2, font=F(9, True), relief='flat', bd=0, pady=1, cursor='hand2',
+                          command=lambda lv=lv: self.on_set_light_level(lv))
+            b.pack(side='left', padx=2)
+            self.light_level_btns.append(b)
+        tk.Label(in0, text='1 = 最暗 · 6 = 最亮', bg=CARD, fg=MUTED, font=F(8)).pack(anchor='w', pady=(3, 0))
+
+        outer1, in1 = self._light_card(row, '动画速度', '控制呼吸 / 心跳 / 涟漪的节奏快慢')
+        outer1.grid(row=0, column=1, sticky='nsew', padx=(6, 0))
+        r1 = tk.Frame(in1, bg=CARD)
+        r1.pack(fill='x')
+        self.light_tempo_btns = {}
+        for label, sp in LIGHT_TEMPOS:
+            b = tk.Button(r1, text=label, font=F(9, True), relief='flat', bd=0, padx=14, pady=3, cursor='hand2',
+                          command=lambda sp=sp: self.on_set_light_tempo(sp))
+            b.pack(side='left', padx=(0, 6))
+            self.light_tempo_btns[sp] = b
+        tk.Label(in1, text='常亮模式不受速度影响', bg=CARD, fg=MUTED, font=F(8)).pack(anchor='w', pady=(3, 0))
+
+        og, oi = self._light_card(inner, '自动灯效组', '没有按键操作时循环播放的灯效 · 点下面任意一个模式即切换到这一组')
+        og.pack(fill='x', pady=(0, 7))
+        grid = tk.Frame(oi, bg=CARD)
+        grid.pack(fill='x')
+        self.light_mode_tiles = []
+        for i, (nm, desc) in enumerate(LIGHT_MODES):
+            grid.grid_columnconfigure(i, weight=1, uniform='m')
+            t = self._make_tile(grid, nm, desc, lambda i=i: self.on_select_light_mode(i))
+            t['frame'].grid(row=0, column=i, sticky='nsew', padx=(0 if i == 0 else 8, 0))
+            self.light_mode_tiles.append(t)
+
+        rg, ri = self._light_card(inner, '按键联动组', '灯光跟随按键动作变化 · 点下面任意一种效果即切换到这一组')
+        rg.pack(fill='x', pady=(0, 7))
+        grid2 = tk.Frame(ri, bg=CARD)
+        grid2.pack(fill='x')
+        self.light_reaction_tiles = []
+        for i, (nm, desc) in enumerate(LIGHT_REACTIONS):
+            r, c = divmod(i, 3)
+            grid2.grid_columnconfigure(c, weight=1, uniform='k')
+            t = self._make_tile(grid2, nm, desc, lambda i=i: self.on_select_light_reaction(i))
+            t['frame'].grid(row=r, column=c, sticky='nsew', padx=(0 if c == 0 else 6, 0), pady=(0 if r == 0 else 6, 0))
+            self.light_reaction_tiles.append(t)
+
+        warn = tk.Frame(inner, bg=WARN_BG, highlightbackground=WARN_BORDER, highlightthickness=1)
+        self.light_warn = warn
+        wi = tk.Frame(warn, bg=WARN_BG)
+        wi.pack(fill='x', padx=14, pady=10)
+        tk.Label(wi, text='键盘里的固件还不支持灯光配置：点一次「烧录固件到键盘」更新固件后即可使用这个页面（键位不会丢）。',
+                 bg=WARN_BG, fg=WARN_FG, font=F(9), justify='left', anchor='w').pack(side='left')
+        tk.Button(wi, text='烧录固件到键盘', font=F(9, True), relief='flat', bg=AMBER, fg='white', activebackground=WARN_BORDER,
+                  activeforeground='white', padx=12, pady=5, cursor='hand2', bd=0, command=self.on_flash).pack(side='right')
+
+        tk.Label(inner, text='提示：Fn 层上的灯光键仍可临时切换灯效 / 亮度；这里点选的设置会通过 raw HID 立即写入键盘并保存在 EEPROM，重启后依然有效。',
+                 bg=BG, fg=MUTED, font=F(8), justify='left', anchor='w').pack(fill='x', pady=(0, 6))
+        self._refresh_light_ui()
+
+    def _apply_view(self):
+        if not hasattr(self, 'page_keys'):
+            return
+        for p in (self.page_keys, self.page_light):
+            try:
+                p.pack_forget()
+            except Exception:
+                pass
+        page = self.page_light if getattr(self, 'view', 'keys') == 'lighting' else self.page_keys
+        page.pack(fill='both', expand=True)
+        for name, btn in (('keys', getattr(self, 'nav_keys_btn', None)), ('lighting', getattr(self, 'nav_light_btn', None))):
+            if btn is None:
+                continue
+            if name == self.view:
+                btn.config(bg=ACCENT, fg='white', activebackground=ACCENT, activeforeground='white')
+            else:
+                btn.config(bg=CARD, fg=TEXT2, activebackground=BTN_BG, activeforeground=TEXT)
         try:
-            self.root.bind_all('<MouseWheel>', self._on_mousewheel)
+            self.root.after_idle(self._update_light_scrollbar)
+        except Exception:
+            pass
+
+    def switch_view(self, name):
+        name = 'lighting' if name == 'lighting' else 'keys'
+        if self.busy:
+            return
+        if name == self.view:
+            self._apply_view()
+            return
+        if self.test_mode:
+            self._exit_test(show_note=False)
+        if self.editor is not None:
+            self.close_editor()
+        self.view = name
+        self._apply_view()
+        try:
+            self.ui_state['view'] = name
+            save_json_file(UI_STATE_PATH, self.ui_state)
+        except Exception:
+            pass
+        if name == 'lighting':
+            if getattr(self, 'kb_light', None) is True and self.layer_sync is not None and not self._light_busy:
+                if self.light_dirty:
+                    self.layer_sync.request_light_set(dict(self.light_state))
+                else:
+                    self.layer_sync.request_light_get()
+            self._refresh_light_ui()
+        else:
+            try:
+                self.root.after_idle(self.redraw)
+            except Exception:
+                pass
+
+    # ---- 灯光页面滚动
+    def _on_light_inner_configure(self, _e=None):
+        try:
+            self.root.after_idle(self._update_light_scrollbar)
+        except Exception:
+            pass
+
+    def _on_light_canvas_configure(self, e):
+        try:
+            self.light_canvas.itemconfigure(self._light_win, width=e.width)
+            self.root.after_idle(self._update_light_scrollbar)
+        except Exception:
+            pass
+
+    def _update_light_scrollbar(self):
+        try:
+            if not hasattr(self, 'light_canvas') or not self.light_canvas.winfo_exists():
+                return
+            if getattr(self, 'view', 'keys') != 'lighting':
+                return
+            w = max(1, self.light_canvas.winfo_width())
+            h = max(1, self.light_canvas.winfo_height())
+            ih = self.light_inner.winfo_reqheight()
+            self.light_canvas.configure(scrollregion=(0, 0, w, max(h, ih)))
+            need = ih > h + 1
+            if need != getattr(self, '_light_sb_shown', False):
+                self._light_sb_shown = need
+                if need:
+                    self.light_sb.grid(row=0, column=1, sticky='ns')
+                else:
+                    self.light_sb.grid_remove()
+                    self.light_canvas.yview_moveto(0)
+        except Exception:
+            pass
+
+    # ---- 灯光设置交互
+    def _change_light(self, **kw):
+        if self.busy:
+            return
+        st = dict(self.light_state)
+        st.update(kw)
+        st = normalize_light(st)
+        if st == self.light_state and not self.light_dirty:
+            return
+        self.light_state = st
+        self.cfg['light'] = dict(st)
+        self.save_config(push_live=False)
+        self.light_dirty = True
+        self._apply_light_state()
+
+    def on_toggle_light_power(self):
+        self._change_light(enabled=not self.light_state['enabled'])
+
+    def on_set_light_level(self, lv):
+        self._change_light(level=lv, enabled=True)
+
+    def on_set_light_tempo(self, sp):
+        self._change_light(tempo=sp)
+
+    def on_select_light_mode(self, m):
+        self._change_light(group=0, mode=m)
+
+    def on_select_light_reaction(self, r):
+        self._change_light(group=1, reaction=r)
+
+    def _apply_light_state(self):
+        self._light_busy = False
+        if self.layer_sync is not None and getattr(self, 'kb_light', None) is True and not self.busy:
+            self._light_busy = True
+            self.flash_note.config(text='正在写入灯光设置…')
+            self.layer_sync.request_light_set(dict(self.light_state))
+        else:
+            if getattr(self, 'kb_light', None) is False and self.device_state == 'kbd':
+                self.flash_note.config(text='灯光设置已保存（键盘固件较旧，更新后生效）')
+            else:
+                self.flash_note.config(text='灯光设置已保存（连接键盘后自动写入）')
+        self._refresh_light_ui()
+
+    def _on_light_state(self, value):
+        if not isinstance(value, dict) or getattr(self, '_light_busy', False):
+            return
+        self.light_state = normalize_light(value)
+        self.cfg['light'] = dict(self.light_state)
+        self.light_dirty = False
+        self.save_config(push_live=False)
+        self._refresh_light_ui()
+
+    def _on_light_result(self, value):
+        try:
+            state, ok = value
+        except Exception:
+            state, ok = None, False
+        self._light_busy = False
+        if ok and isinstance(state, dict):
+            self.light_dirty = False
+            self.light_state = normalize_light(state)
+            self.cfg['light'] = dict(self.light_state)
+            self.save_config(push_live=False)
+            self.flash_note.config(text='灯光设置已写入键盘')
+        else:
+            self.light_dirty = True
+            self.flash_note.config(text='写入灯光设置失败：请检查连接或更新固件')
+        self._refresh_light_ui()
+
+    def _refresh_light_ui(self):
+        if not hasattr(self, 'light_power_btn'):
+            return
+        try:
+            st = normalize_light(self.light_state)
+            enabled = st['enabled']
+            if getattr(self, '_light_busy', False):
+                self.light_status.config(text='正在写入灯光设置…', fg=ACCENT)
+            elif getattr(self, 'kb_light', None) is True:
+                if self.light_dirty:
+                    self.light_status.config(text='● 有改动尚未写入键盘', fg=AMBER)
+                else:
+                    self.light_status.config(text='✓ 已实时同步到键盘', fg=GREEN)
+            elif getattr(self, 'kb_light', None) is False:
+                self.light_status.config(text='● 键盘固件较旧：更新固件后可配置灯光', fg=AMBER)
+            else:
+                self.light_status.config(text='● 未连接键盘：设置会保存在本地', fg=MUTED)
+            if enabled:
+                self.light_power_btn.config(text='已开启', bg=ACCENT, fg='white', activebackground=ACCENT_HOVER, activeforeground='white')
+            else:
+                self.light_power_btn.config(text='已关闭', bg=BTN_BG, fg=TEXT2, activebackground=BTN_HOVER, activeforeground=TEXT)
+            for i, b in enumerate(self.light_level_btns):
+                lv = i + 1
+                if st['level'] == lv:
+                    b.config(bg=ACCENT if enabled else BTN_HOVER, fg='white' if enabled else TEXT,
+                             activebackground=ACCENT if enabled else BTN_HOVER, activeforeground='white' if enabled else TEXT)
+                else:
+                    b.config(bg=BTN_BG, fg=TEXT2, activebackground=BTN_HOVER, activeforeground=TEXT)
+            for sp, b in self.light_tempo_btns.items():
+                if st['tempo'] == sp:
+                    b.config(bg=ACCENT, fg='white', activebackground=ACCENT, activeforeground='white')
+                else:
+                    b.config(bg=BTN_BG, fg=TEXT2, activebackground=BTN_HOVER, activeforeground=TEXT)
+            for i, t in enumerate(self.light_mode_tiles):
+                self._style_tile(t, st['group'] == 0 and st['mode'] == i)
+            for i, t in enumerate(self.light_reaction_tiles):
+                self._style_tile(t, st['group'] == 1 and st['reaction'] == i)
+            if getattr(self, 'kb_light', None) is False and self.device_state == 'kbd':
+                if not self.light_warn.winfo_ismapped():
+                    self.light_warn.pack(fill='x', pady=(0, 10))
+            else:
+                try:
+                    self.light_warn.pack_forget()
+                except Exception:
+                    pass
         except Exception:
             pass
 
@@ -2261,6 +2757,7 @@ class App(object):
         tk = self.tk
         outer = tk.Frame(parent, bg=CARD, highlightbackground=BORDER, highlightthickness=1)
         outer.pack(fill='x', pady=(0, 4))
+        self.help_outer = outer
         head = tk.Frame(outer, bg=CARD, cursor='hand2')
         head.pack(fill='x')
         self.help_title = tk.Label(head, text='怎么用', bg=CARD, fg=MUTED, font=F(9, True), cursor='hand2')
@@ -2269,9 +2766,9 @@ class App(object):
         self.help_arrow.pack(side='right', padx=(0, 12), pady=(4, 3))
         self.help_body = tk.Frame(outer, bg=CARD)
         lines = [
-            '① 选配列和层级，点一个键',
+            '① 点一个键，右侧栏直接编辑（不弹窗）',
             '② 按下新功能键，自动写入键盘',
-            '③ 绿色=已同步键盘，黄色=未写入',
+            '③ 顶部「灯光效果」可配置背光',
             '④ 右上角「按键测试」可检查按键',
         ]
         for line in lines:
@@ -2279,6 +2776,60 @@ class App(object):
                      wraplength=288).pack(fill='x', pady=1)
         for wdg in (head, self.help_title, self.help_arrow):
             wdg.bind('<Button-1>', lambda e: self.toggle_help())
+
+    def _build_test_card(self, parent):
+        tk = self.tk
+        outer = tk.Frame(parent, bg=CARD, highlightbackground=BORDER, highlightthickness=1)
+        inner = tk.Frame(outer, bg=CARD)
+        inner.pack(fill='x', padx=14, pady=(8, 9))
+        head = tk.Frame(inner, bg=CARD)
+        head.pack(fill='x')
+        tk.Label(head, text='按键测试', bg=CARD, fg=TEXT, font=F(11, True)).pack(side='left')
+        self.test_progress_lbl = tk.Label(head, text='已测试 0 / 0', bg=CARD, fg=ACCENT, font=F(10, True))
+        self.test_progress_lbl.pack(side='right')
+        self.test_bar = tk.Canvas(inner, height=8, bg=CARD, highlightthickness=0, bd=0)
+        self.test_bar.pack(fill='x', pady=(7, 7))
+        self.test_bar.bind('<Configure>', lambda e: self._update_test_card())
+        tk.Label(inner, text='按过的键会保持常亮，点得越多颜色越深；没测过的键保持初始样式。\n测试期间键盘输入已被拦截，不会弹出输入法；请用鼠标点右上角「结束测试」退出。',
+                 bg=CARD, fg=MUTED, font=F(9), justify='left', anchor='w', wraplength=280).pack(fill='x')
+        row = tk.Frame(inner, bg=CARD)
+        row.pack(fill='x', pady=(7, 0))
+        tk.Button(row, text='重置标记', font=F(9), relief='flat', bg=BTN_BG, fg=TEXT2, activebackground=BTN_HOVER,
+                  activeforeground=TEXT, padx=10, pady=3, cursor='hand2', bd=0, command=self.on_reset_test_marks).pack(side='left')
+        self.test_card = outer
+        self._update_test_card()
+
+    def on_reset_test_marks(self):
+        self.test_counts = {}
+        self.pressed_coords = set()
+        self.last_pressed_info = None
+        self.redraw()
+        self._update_test_card()
+        self.flash_note.config(text='已重置测试标记')
+
+    def _update_test_card(self):
+        if not hasattr(self, 'test_progress_lbl'):
+            return
+        try:
+            present = [s[0] for s in layout_geometry(self.cfg['layout'])]
+            total = len(present)
+            tested = sum(1 for s in present if self.test_counts.get(s, 0) > 0)
+            self.test_progress_lbl.config(text='已测试 %d / %d 键' % (tested, total))
+            cv = self.test_bar
+            cv.delete('all')
+            w = max(10, cv.winfo_width())
+            h = 8
+            self._round_rect_on(cv, 0, 1, w, h - 1, 4, fill=BORDER, outline='')
+            if tested > 0:
+                ratio = tested / float(max(1, total))
+                self._round_rect_on(cv, 0, 1, max(8, int(w * ratio)), h - 1, 4, fill=ACCENT, outline='')
+        except Exception:
+            pass
+
+    def _round_rect_on(self, cv, x1, y1, x2, y2, r, **kw):
+        pts = [x1 + r, y1, x2 - r, y1, x2, y1, x2, y1 + r, x2, y2 - r, x2, y2,
+               x2 - r, y2, x1 + r, y2, x1, y2, x1, y2 - r, x1, y1 + r, x1, y1]
+        return cv.create_polygon(pts, smooth=True, splinesteps=10, **kw)
 
     def _apply_help_state(self):
         if not hasattr(self, 'help_body'):
@@ -2331,20 +2882,23 @@ class App(object):
 
     def _on_mousewheel(self, e):
         try:
-            if not getattr(self, '_sb_shown', False):
-                return
             w = self.root.winfo_containing(e.x_root, e.y_root)
+            target = None
             p = w
-            inside = False
             while p is not None:
                 if p is self.right_canvas or p is self.right_inner:
-                    inside = True
+                    if getattr(self, '_sb_shown', False):
+                        target = self.right_canvas
+                    break
+                if p is getattr(self, 'light_canvas', None) or p is getattr(self, 'light_inner', None):
+                    if getattr(self, '_light_sb_shown', False):
+                        target = self.light_canvas
                     break
                 p = getattr(p, 'master', None)
-            if not inside:
+            if target is None:
                 return
             delta = -1 if getattr(e, 'delta', 0) > 0 else 1
-            self.right_canvas.yview_scroll(delta * 2, 'units')
+            target.yview_scroll(delta * 2, 'units')
         except Exception:
             pass
 
@@ -2451,34 +3005,42 @@ class App(object):
             label = kc_label(code)
             bg, fg, border = key_colors(code)
             width = 1.2
-            pressed = self.test_mode and SLOT_MATRIX[slot] in self.pressed_coords
-            if pressed:
-                # 按键测试：物理按下的键整颗亮起（白字），左上角显示所在矩阵 [行,列]
-                bg = ACCENT
-                fg = '#FFFFFF'
-                border = '#FFFFFF'
-                width = 2.8
+            coord = SLOT_MATRIX[slot]
+            pressed = self.test_mode and coord in self.pressed_coords
+            cnt = self.test_counts.get(slot, 0) if self.test_mode else 0
+            if self.test_mode and cnt > 0:
+                # 按键测试：测过的键保持常亮，按点击次数逐级加深；按下的瞬间用亮色描边 + 白字反馈
+                bg, fg, border = test_key_colors(cnt)
+                width = 1.6
+                if pressed:
+                    bg, fg, border = ACCENT, '#FFFFFF', '#FFFFFF'
+                    width = 3.0
             elif slot == self.selected_slot:
+                # 选中只画细描边，不改键帽底色，避免突兀的常亮块
                 border = ACCENT
-                width = 2.4
-                if code not in (0x0000, 0x0001):
-                    bg = KEY_SELECTED_BG
+                width = 2.0
             elif slot == self.hover_slot:
                 border = KEY_HOVER_BORDER
                 width = 1.8
             self._round_rect(x1, y1, x2, y2, min(10, unit * 0.16), fill=bg, outline=border, width=width)
             leg = LEGENDS[slot]
             if pressed:
-                pr, pc = SLOT_MATRIX[slot]
+                pr, pc = coord
                 leg = '[%d,%d]' % (pr, pc)
                 show_leg = True
             else:
                 show_leg = (leg != label)
             if show_leg:
+                if self.test_mode and cnt > 0:
+                    leg_fill = fg
+                    leg_bold = True if pressed else False
+                else:
+                    leg_fill = LEGEND_FG
+                    leg_bold = False
                 fs_leg = max(8, int(unit * 0.14))
                 c.create_text(x1 + max(4, unit * 0.08), y1 + max(3, unit * 0.06), text=leg, anchor='nw',
-                              fill='#FFFFFF' if pressed else LEGEND_FG,
-                              font=('Microsoft YaHei UI', -fs_leg, 'bold' if pressed else 'normal'))
+                              fill=leg_fill,
+                              font=('Microsoft YaHei UI', -fs_leg, 'bold' if leg_bold else 'normal'))
             vw = sum(2 if ord(ch) >= 0x2E80 else 1 for ch in label) or 1
             fs = int(unit * 0.30)
             fs_w = int((kw * unit * 0.76) / (vw * 0.62))
@@ -2486,6 +3048,10 @@ class App(object):
             cy = (y1 + y2) / 2.0 + (unit * 0.07 if show_leg else 0.0)
             c.create_text((x1 + x2) / 2.0, cy, text=label, fill=fg,
                           font=('Microsoft YaHei UI', -fs, 'bold'))
+            if self.test_mode and cnt > 0:
+                fs_b = max(7, int(unit * 0.13))
+                c.create_text(x2 - max(4, unit * 0.07), y2 - max(3, unit * 0.05), text='×%d' % cnt, anchor='se',
+                              fill=fg, font=('Microsoft YaHei UI', -fs_b, 'bold'))
 
     def _hit(self, x, y):
         for slot, x1, y1, x2, y2 in reversed(self.key_rects):
@@ -2494,6 +3060,8 @@ class App(object):
         return None
 
     def on_motion(self, e):
+        if self.test_mode:
+            return
         s = self._hit(e.x, e.y)
         if s != self.hover_slot:
             self.hover_slot = s
@@ -2506,20 +3074,79 @@ class App(object):
             self.redraw()
 
     def on_click(self, e):
-        if self.busy:
+        if self.busy or self.test_mode:
             return
         s = self._hit(e.x, e.y)
         if s is None:
             return
-        self.selected_slot = s
+        self.open_editor(s)
+
+    # ---- 内嵌按键编辑侧栏（非弹窗）
+    def open_editor(self, slot):
+        if self.busy or self.test_mode:
+            return
+        if getattr(self, 'view', 'keys') != 'keys':
+            self.switch_view('keys')
+        if self.editor is not None:
+            try:
+                self.editor.destroy()
+            except Exception:
+                pass
+            self.editor = None
+        self.selected_slot = slot
+        self._dialog_open = True
+        try:
+            self.right_bottom.pack_forget()
+            self.right_area.pack_forget()
+            self.right_col.config(width=440)
+            self.editor = KeyEditor(self.right_col, self, slot)
+            self.editor.frame.pack(fill='both', expand=True)
+        except Exception:
+            self.editor = None
+            self._dialog_open = False
         self.redraw()
         self.refresh_info()
-        self.open_key_dialog(s)
+
+    def close_editor(self):
+        ed = self.editor
+        self.editor = None
+        self._dialog_open = False
+        if ed is not None:
+            try:
+                ed.destroy()
+            except Exception:
+                pass
+        self.selected_slot = None
+        try:
+            self.right_col.config(width=330)
+            self.right_area.pack(side='top', fill='both', expand=True)
+            self.right_bottom.pack(side='bottom', fill='x')
+            self.root.after_idle(self._update_scrollbar)
+        except Exception:
+            pass
+        self.redraw()
+        self.refresh_info()
+
+    def apply_key_edit(self, slot, code):
+        old = self.cfg['layers'][self.layer][slot]
+        if code == old:
+            self.close_editor()
+            self.flash_note.config(text='未修改：%s 键仍是 %s' % (LEGENDS[slot], kc_label(code)))
+            return
+        self.cfg['layers'][self.layer][slot] = code
+        self.flash_note.config(text='已修改：%s 键 → %s' % (LEGENDS[slot], kc_label(code)))
+        self.save_config()
+        self.close_editor()
+        self.refresh_tabs()
+        self.redraw()
+        self.refresh_info()
 
     # ---- 交互
     def set_layer(self, i):
         if i == self.layer:
             return
+        if self.editor is not None:
+            self.close_editor()
         self.layer = i
         self.selected_slot = None
         self.refresh_tabs()
@@ -2538,29 +3165,20 @@ class App(object):
             if n == name:
                 lid = l
                 break
+        if self.test_mode:
+            self.layout_var.set(dict(LAYOUT_NAMES).get(self.cfg['layout'], LAYOUT_NAMES[0][1]))
+            self.flash_note.config(text='按键测试中不能切换配列，请先结束测试')
+            return
         if lid is None or lid == self.cfg['layout']:
             return
+        if self.editor is not None:
+            self.close_editor()
         self.cfg['layout'] = lid
         self.selected_slot = None
         self.flash_note.config(text='配列已切换：%s' % name)
         self.save_config()
         self.redraw()
         self.refresh_info()
-
-    def open_key_dialog(self, slot):
-        self._dialog_open = True
-        try:
-            dlg = KeyDialog(self.root, self, slot)
-            self.root.wait_window(dlg.win)
-        finally:
-            self._dialog_open = False
-        if dlg.result is not None:
-            self.cfg['layers'][self.layer][slot] = dlg.result
-            self.flash_note.config(text='已修改：%s 键 → %s' % (LEGENDS[slot], kc_label(dlg.result)))
-            self.save_config()
-            self.refresh_tabs()
-            self.redraw()
-            self.refresh_info()
 
     def rename_layer(self, i):
         cur = self.layer_name(i)
@@ -2633,19 +3251,31 @@ class App(object):
         except Exception as e:
             self.tk.messagebox.showerror('导入失败', '无法读取这个配置文件：\n%s' % e, parent=self.root)
             return
+        if self.editor is not None:
+            self.close_editor()
         self.cfg = cfg
+        self.light_state = normalize_light(cfg.get('light'))
+        self.light_dirty = True
         self.apply_config_to_ui()
+        self._refresh_light_ui()
         self.flash_note.config(text='已导入配置：%s' % os.path.basename(path))
         self.save_config()
+        self._apply_light_state()
 
     def on_reset(self):
-        if not self.tk.messagebox.askyesno('恢复默认', '确定把所有层和配列恢复成默认键位（Classic 键位，Del/End 对调版）吗？\n当前修改会丢失。',
+        if not self.tk.messagebox.askyesno('恢复默认', '确定把所有层、配列和灯光恢复成默认设置吗？\n（Classic 键位，Del/End 对调版）当前修改会丢失。',
                                            parent=self.root):
             return
+        if self.editor is not None:
+            self.close_editor()
         self.cfg = default_config()
+        self.light_state = normalize_light(self.cfg.get('light'))
+        self.light_dirty = True
         self.apply_config_to_ui()
-        self.flash_note.config(text='已恢复默认键位')
+        self._refresh_light_ui()
+        self.flash_note.config(text='已恢复默认设置')
         self.save_config()
+        self._apply_light_state()
 
     # ---- 设备状态与线程消息
     def post(self, fn, *args):
@@ -2683,6 +3313,8 @@ class App(object):
             self.kb_layer = None
             self.last_kb_layer = None
             self.kb_live = None
+            self.kb_light = None
+            self._light_busy = False
             self.dev_lbl.config(text='● 烧录模式（DFU）· 可以烧录', fg=AMBER)
         elif st == 'kbd':
             if self.kb_layer is not None:
@@ -2698,8 +3330,11 @@ class App(object):
             self.kb_layer = None
             self.last_kb_layer = None
             self.kb_live = None
+            self.kb_light = None
+            self._light_busy = False
             self.dev_lbl.config(text='● 未检测到键盘', fg=DEV_OFF)
             self.refresh_sync_status()
+        self._refresh_light_ui()
 
     # ---- raw HID 层级同步
     def _hid_event_from_thread(self, kind, value):
@@ -2711,14 +3346,19 @@ class App(object):
                 if self.test_mode:
                     self._exit_test(show_note=True, note='键盘已断开，已退出按键测试')
                 self.kb_live = None
+                self.kb_light = None
+                self._light_busy = False
                 self._live_busy = False
                 self._live_target = None
                 self._live_slots = None
                 self.refresh_sync_status()
+                self._refresh_light_ui()
             return
         if kind == 'caps':
             live = bool(value and (value.get('flags', 0) & 0x01) and value.get('layers') == LAYERS)
+            kb_light = bool(value and (value.get('flags', 0) & 0x02))
             self.kb_live = live
+            self.kb_light = kb_light
             self._live_warned = False
             if live:
                 if self.flash_snapshot is None and not self._reading_cfg and not self._auto_adopt:
@@ -2729,7 +3369,22 @@ class App(object):
                         self.layer_sync.request_keymap()
                 else:
                     self.request_live_sync()
+            if kb_light and self.layer_sync is not None:
+                if self.light_dirty:
+                    self._light_busy = True
+                    self.layer_sync.request_light_set(dict(self.light_state))
+                else:
+                    self.layer_sync.request_light_get()
+            elif not kb_light:
+                self._light_busy = False
             self.refresh_sync_status()
+            self._refresh_light_ui()
+            return
+        if kind == 'light':
+            self._on_light_state(value)
+            return
+        if kind == 'light_set':
+            self._on_light_result(value)
             return
         if kind == 'live':
             self._on_live_result(value)
@@ -2744,7 +3399,7 @@ class App(object):
                 self.flash_note.config(text='键盘没有响应按键测试：固件较旧，请先烧录一次')
                 self.tk.messagebox.showwarning(
                     '按键测试不可用',
-                    '键盘没有响应按键测试命令。\n\n键盘里可能还是旧固件，请先点一次「烧录到键盘」更新固件，再使用按键测试。',
+                    '键盘没有响应按键测试命令。\n\n键盘里可能还是旧固件，请先点一次「烧录固件到键盘」更新固件，再使用按键测试。',
                     parent=self.root)
             return
         if kind == 'keymap':
@@ -2791,14 +3446,34 @@ class App(object):
     def _enter_test(self):
         if self.busy:
             return
+        if getattr(self, 'view', 'keys') != 'keys':
+            self.switch_view('keys')
+        if self.editor is not None:
+            self.close_editor()
         self.test_mode = True
         self.pressed_coords = set()
+        self.test_counts = {}
         self.last_pressed_info = None
         self._style_test_btn()
+        hook_ok = self._install_test_guard()
+        self._ime_associate(False)
+        try:
+            self.root.focus_force()
+        except Exception:
+            pass
+        if hasattr(self, 'test_card'):
+            try:
+                self.test_card.pack(fill='x', pady=(0, 4), before=self.help_outer)
+            except Exception:
+                pass
+            self._update_test_card()
         if self.layer_sync is not None:
             self.layer_sync.set_test_mode(True)
         if usb_status() == 'kbd':
-            self.flash_note.config(text='按键测试中：按键盘任意键，对应位置会亮起')
+            msg = '按键测试中：按键盘任意键 · 输入法已关闭、键盘输入已拦截 · 用鼠标点「结束测试」退出'
+            if not hook_ok:
+                msg = '按键测试中：按键盘任意键（键盘拦截未生效，请用鼠标结束测试）'
+            self.flash_note.config(text=msg)
         else:
             self.flash_note.config(text='按键测试已开启，但当前没有检测到键盘')
         self.redraw()
@@ -2806,7 +3481,16 @@ class App(object):
     def _exit_test(self, show_note=True, note=None):
         was = self.test_mode
         self.test_mode = False
+        self._remove_test_guard()
+        self._ime_associate(True)
         self.pressed_coords = set()
+        self.test_counts = {}
+        self.last_pressed_info = None
+        if hasattr(self, 'test_card'):
+            try:
+                self.test_card.pack_forget()
+            except Exception:
+                pass
         if self.layer_sync is not None:
             self.layer_sync.set_test_mode(False)
         self._style_test_btn()
@@ -2816,6 +3500,68 @@ class App(object):
         # 测试期间可能按过切层键，退出后把界面同步到键盘当前所在层
         if was and self.kb_layer is not None and self.kb_layer != self.layer and not self._dialog_open:
             self.set_layer(self.kb_layer)
+
+    # ---- 按键测试：拦截系统键盘输入 & 关闭输入法，避免弹出输入法 / 误输入
+    def _install_test_guard(self):
+        try:
+            user32 = ctypes.WinDLL('user32', use_last_error=True)
+            user32.SetWindowsHookExW.restype = ctypes.c_void_p
+            user32.SetWindowsHookExW.argtypes = [ctypes.c_int, ctypes.c_void_p, ctypes.c_void_p, wt.DWORD]
+            user32.CallNextHookEx.restype = ctypes.c_ssize_t
+            user32.CallNextHookEx.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_size_t, ctypes.c_ssize_t]
+            user32.UnhookWindowsHookEx.argtypes = [ctypes.c_void_p]
+            self._test_user32 = user32
+            HOOKPROC = ctypes.WINFUNCTYPE(ctypes.c_ssize_t, ctypes.c_int, ctypes.c_size_t, ctypes.c_ssize_t)
+            self._test_hook_proc = HOOKPROC(self._test_hook_cb)
+            self._test_hook = user32.SetWindowsHookExW(13, ctypes.cast(self._test_hook_proc, ctypes.c_void_p), None, 0)
+            return bool(self._test_hook)
+        except Exception:
+            self._test_hook = None
+            return False
+
+    def _test_hook_cb(self, ncode, wparam, lparam):
+        # 测试期间吞掉所有键盘按下/松开事件：系统、输入法、其它窗口都收不到；
+        # 键盘自身的矩阵事件走 raw HID 上报，不受影响
+        if ncode == 0 and wparam in (0x0100, 0x0101, 0x0104, 0x0105):
+            return 1
+        try:
+            return self._test_user32.CallNextHookEx(None, ncode, wparam, lparam)
+        except Exception:
+            return 0
+
+    def _remove_test_guard(self):
+        if getattr(self, '_test_hook', None):
+            try:
+                self._test_user32.UnhookWindowsHookEx(self._test_hook)
+            except Exception:
+                pass
+            self._test_hook = None
+
+    def _ime_associate(self, restore):
+        """测试期间解除本窗口的输入法上下文（IME），退出时恢复，确保不会弹出候选框"""
+        try:
+            imm32 = ctypes.windll.imm32
+            imm32.ImmAssociateContext.restype = ctypes.c_void_p
+            imm32.ImmAssociateContext.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
+            if restore:
+                if getattr(self, '_old_imc', None):
+                    hwnd = getattr(self, '_ime_hwnd', None) or 0
+                    imm32.ImmAssociateContext(ctypes.c_void_p(int(hwnd)), ctypes.c_void_p(int(self._old_imc)))
+                    self._old_imc = None
+            else:
+                hwnd = 0
+                try:
+                    fr = self.root.wm_frame()
+                    hwnd = int(fr, 16) if isinstance(fr, str) else int(fr)
+                except Exception:
+                    hwnd = int(self.root.winfo_id())
+                if not hwnd:
+                    return
+                self._ime_hwnd = hwnd
+                old = imm32.ImmAssociateContext(ctypes.c_void_p(hwnd), None)
+                self._old_imc = int(old) if old else None
+        except Exception:
+            pass
 
     def _slot_at_matrix(self, r, c):
         present = {s[0] for s in layout_geometry(self.cfg['layout'])}
@@ -2827,18 +3573,24 @@ class App(object):
     def _handle_test_events(self, evs):
         info = None
         for r, c, pressed in evs:
-            key = (int(r), int(c))
+            r, c = int(r), int(c)
+            key = (r, c)
             if pressed:
-                self.pressed_coords.add(key)
-                info = key
+                if key not in self.pressed_coords:
+                    self.pressed_coords.add(key)
+                    slot = self._slot_at_matrix(r, c)
+                    if slot is not None:
+                        self.test_counts[slot] = self.test_counts.get(slot, 0) + 1
+                    info = (r, c, slot)
             else:
                 self.pressed_coords.discard(key)
         if info is not None:
-            r, c = info
-            slot = self._slot_at_matrix(r, c)
+            r, c, slot = info
             self.last_pressed_info = (r, c, slot)
             nm = LEGENDS[slot] if slot is not None else '当前配列没有的位置'
-            self.flash_note.config(text='按下：%s  ·  矩阵 [%d,%d]' % (nm, r, c))
+            cnt = self.test_counts.get(slot, 0) if slot is not None else 0
+            self.flash_note.config(text='按下：%s · 矩阵 [%d,%d] · 第 %d 次' % (nm, r, c, cnt))
+            self._update_test_card()
         self.redraw()
 
     # ---- 从键盘读回配置
@@ -2858,6 +3610,8 @@ class App(object):
             return
         if self.test_mode:
             self._exit_test(show_note=False)
+        if self.editor is not None:
+            self.close_editor()
         self._auto_adopt = False
         self._reading_cfg = True
         self.flash_note.config(text='正在从键盘读取配置…')
@@ -2915,7 +3669,8 @@ class App(object):
                 row.append(mat(L, r, c))  # 键盘 EEPROM 里 67 个 LAYOUT_all 位置都有真实值，全部读回
             layers.append(row)
         cfg = {'version': 1, 'layout': layout, 'layers': layers,
-               'layer_names': list(self.cfg.get('layer_names') or DEFAULT_LAYER_NAMES)}
+               'layer_names': list(self.cfg.get('layer_names') or DEFAULT_LAYER_NAMES),
+               'light': dict(normalize_light(self.cfg.get('light')))}
         self.cfg = normalize_config(cfg) or cfg
         # 键盘里现在正是这份键位，把键盘快照对齐（time=0 -> 显示「已与键盘同步」）
         rec = {'time': 0, 'layout': layout, 'layers': [list(r) for r in self.cfg['layers']]}
@@ -2944,6 +3699,8 @@ class App(object):
             return
         if self.test_mode:
             self._exit_test(show_note=False)
+        if self.editor is not None:
+            self.close_editor()
         # 烧录前先检查层级入口，避免烧完进得去出不来
         trapped, unreachable = check_layers(self.cfg)
         if trapped or unreachable:
@@ -3106,6 +3863,16 @@ class App(object):
         self.stop_flag = True
         if self._dfu_cancel is not None:
             self._dfu_cancel[0] = True
+        if getattr(self, 'editor', None) is not None:
+            try:
+                self.editor.stop_capture()
+            except Exception:
+                pass
+        try:
+            self._remove_test_guard()
+            self._ime_associate(True)
+        except Exception:
+            pass
         if self.layer_sync is not None:
             try:
                 self.layer_sync.stop()

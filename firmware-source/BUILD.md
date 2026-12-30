@@ -4,9 +4,9 @@
 
 | 文件 | 说明 |
 | --- | --- |
-| `keymap.c` | 6 层 Classic 键位 + QMK 动态键位表接入 + raw HID 扩展（实时写入 / 层级上报 / 按键测试矩阵事件 / 键位表回读） |
+| `keymap.c` | 6 层 Classic 键位 + QMK 动态键位表接入 + raw HID 扩展（实时写入 / 层级上报 / 按键测试矩阵事件 / 键位表回读 / 灯光配置） |
 | `config.h` | `DYNAMIC_KEYMAP_LAYER_COUNT 6`（ATmega32U4 EEPROM 容量上限：6 层 840B + 配置区 36B + 宏区 148B ≈ 1024B） |
-| `effects.h` / `frame.h` | XD60 原 Classic 单色背光灯效（Timer1 驱动），在 `keyboard_post_init_user` 末尾调用 `xd60_dk_init()` 初始化动态键位表；需要 `BACKLIGHT_DRIVER = custom` |
+| `effects.h` / `frame.h` | XD60 原 Classic 单色背光灯效（Timer1 驱动），在 `keyboard_post_init_user` 末尾调用 `xd60_dk_init()` 初始化动态键位表；`effects.h` 末尾新增 `xd60_light_get()` / `xd60_light_set()` 供 raw HID 读取/设置灯光配置；需要 `BACKLIGHT_DRIVER = custom` |
 | `rules.mk` | `BACKLIGHT_ENABLE = yes`、`BACKLIGHT_DRIVER = custom`、`RAW_ENABLE = yes`、`DYNAMIC_KEYMAP_ENABLE = yes` |
 | `LICENSE-LUFA.txt` | 键盘固件用到的 LUFA 库许可 |
 
@@ -35,7 +35,7 @@
    ```
 
    得到 `xiudi_xd60_rev2_classic.hex`，即本项目的 `base.hex`
-   （SHA-256：`f7d812233d95237eb4b23359b37a79bfef6265773951483695ab5267494bb8a1`，21744 / 28672 字节）。
+   （SHA-256：`5974562bdffac962a595ff371cfe803df87097cf717e39b28d1dcc366668d4b5`，22170 / 28672 字节）。
 
    > 在 Git Bash 等命令行长度受限（约 8 KB 的 msys sh）的环境里，如果报 `obj.txt` 的
    > `unexpected EOF`，可加 `INTERMEDIATE_OUTPUT=q`（或更短的构建目录）缩短命令行。
@@ -52,7 +52,7 @@
 | 键盘 → 电脑 | `58 D6 01 <层号> <layer_state 4B>` | 切层时主动上报 / 查询回复 |
 | 电脑 → 键盘 | `58 D6 02` | 查询当前层 |
 | 电脑 → 键盘 | `58 D6 03` | 查询固件能力 |
-| 键盘 → 电脑 | `58 D6 04 <proto=1> <layers=6> <rows=5> <cols=14> <flags=0x01>` | `flags bit0 = 支持 EEPROM 动态键位表实时写入` |
+| 键盘 → 电脑 | `58 D6 04 <proto=1> <layers=6> <rows=5> <cols=14> <flags=0x03>` | `flags bit0 = 支持 EEPROM 动态键位表实时写入`，`bit1 = 支持灯光配置` |
 | 电脑 → 键盘 | `58 D6 05 <off_lo> <off_hi>` | 从 EEPROM 动态键位表读 24 字节 |
 | 键盘 → 电脑 | `58 D6 06 <off_lo> <off_hi> <total_lo> <total_hi> <24B 数据>` | 分块回复；`total = 840` |
 | 电脑 → 键盘 | `58 D6 0A <layer> <row> <col> <kc_lo> <kc_hi>` | 实时写入单个键位到 EEPROM |
@@ -60,5 +60,14 @@
 | 电脑 → 键盘 | `58 D6 08` | 取出按键测试事件队列（最多 28 个事件） |
 | 键盘 → 电脑 | `58 D6 07 <count> <event…>` | `event = ((row*14 + col) << 1) | 按下?1:0` |
 | 电脑 → 键盘 | `58 D6 09` | 清空按键测试事件队列 |
+| 电脑 → 键盘 | `58 D6 0B` | 查询当前灯光配置 |
+| 键盘 → 电脑 | `58 D6 0C <enabled> <level> <group> <mode> <reaction> <tempo>` | 灯光状态（见下） |
+| 电脑 → 键盘 | `58 D6 0D <enabled> <level> <group> <mode> <reaction> <tempo>` | 设置灯光配置并写 EEPROM（立即生效） |
+| 键盘 → 电脑 | `58 D6 0D <ok>` | `1` 成功 / `0` 参数错误 |
 
 按键事件在 `matrix_scan_user` 中由相邻两次矩阵扫描结果比较得到，与键码 / 当前层无关。
+
+## 灯光配置（effects.h 扩展）
+
+- 状态字段：`enabled` 背光开关；`level` 亮度 1–6；`group` 0=自动灯效组 / 1=按键联动组；`mode` 0=常亮 / 1=柔和呼吸 / 2=双心跳 / 3=涟漪；`reaction` 0=轻触即亮 / 1=余辉渐暗 / 2=蓄力叠加 / 3=反相 / 4=空闲呼吸 / 5=单次强调；`tempo` 0=中(50ms) / 1=快(38ms) / 2=慢(75ms)。
+- `xd60_light_set()` 会同步更新 `reactive/reaction/mode/tempo`，处理背光开关与亮度（`backlight_disable()` / `backlight_level()`），并把配置写入 EECONFIG 的 `user` 字段（`SETTINGS_TAG 0x584B0000` 位域：bit0-3 模式、bit4-7 速度、bit8-10 联动、bit11 是否联动组），随后 `restart_effect()` 立即应用。启动时 `keyboard_post_init_user()` 读取同一字段恢复上次设置，与 Fn 层 `LIGHT_*` 键共享同一份状态。

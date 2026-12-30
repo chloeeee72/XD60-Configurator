@@ -194,7 +194,7 @@ void raw_hid_receive(uint8_t *data, uint8_t length) {
             xd60_send_layer_state(layer_state);
             break;
         case 0x03: {
-            // 能力查询：回复 58 D6 04 <proto=1> <layers> <rows> <cols> <flags: bit0=动态键位表>
+            // 能力查询：回复 58 D6 04 <proto=1> <layers> <rows> <cols> <flags: bit0=动态键位表 bit1=灯光配置>
             uint8_t buf[32] = {0};
             buf[0]          = XD60_HID_MAGIC0;
             buf[1]          = XD60_HID_MAGIC1;
@@ -203,7 +203,7 @@ void raw_hid_receive(uint8_t *data, uint8_t length) {
             buf[4]          = DYNAMIC_KEYMAP_LAYER_COUNT;
             buf[5]          = MATRIX_ROWS;
             buf[6]          = MATRIX_COLS;
-            buf[7]          = 0x01;
+            buf[7]          = 0x03;
             raw_hid_send(buf, sizeof(buf));
             break;
         }
@@ -234,6 +234,27 @@ void raw_hid_receive(uint8_t *data, uint8_t length) {
             }
             break;
         }
+        case 0x0B: {
+            // 灯光配置查询：58 D6 0B -> 58 D6 0C <enabled> <level> <group> <mode> <reaction> <tempo>
+            uint8_t st[6];
+            uint8_t buf[32] = {0};
+            xd60_light_get(st);
+            buf[0] = XD60_HID_MAGIC0;
+            buf[1] = XD60_HID_MAGIC1;
+            buf[2] = 0x0C;
+            for (uint8_t i = 0; i < 6; i++) {
+                buf[3 + i] = st[i];
+            }
+            raw_hid_send(buf, sizeof(buf));
+            break;
+        }
+        case 0x0D:
+            // 设置灯光：58 D6 0D <enabled> <level> <group> <mode> <reaction> <tempo> -> 58 D6 0D <ok>
+            if (length >= 9) {
+                uint8_t ok = xd60_light_set(data[3], data[4], data[5], data[6], data[7], data[8]);
+                xd60_send_ack(0x0D, ok);
+            }
+            break;
         default:
             break;
     }

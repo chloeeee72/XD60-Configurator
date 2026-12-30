@@ -157,6 +157,35 @@ static void restart_effect(void) {
     set_output(0);
 }
 
+// raw HID 灯光配置：供配置器「灯光效果」界面读取 / 设置当前灯光状态
+// out: [0]=enabled, [1]=level(1..6), [2]=group(0=自动灯效 / 1=按键联动), [3]=mode, [4]=reaction, [5]=tempo
+void xd60_light_get(uint8_t *out) {
+    out[0]=(is_backlight_enabled() && get_backlight_level()) ? 1 : 0;
+    out[1]=get_backlight_level();
+    out[2]=reactive ? 1 : 0;
+    out[3]=mode;
+    out[4]=reaction;
+    out[5]=tempo;
+}
+
+uint8_t xd60_light_set(uint8_t enabled, uint8_t level, uint8_t group, uint8_t m, uint8_t r, uint8_t sp) {
+    if (level<1 || level>BACKLIGHT_LEVELS) return 0;
+    if (m>=MODE_COUNT || r>=REACTION_COUNT || sp>=TEMPO_COUNT) return 0;
+    mode=m;
+    reaction=r;
+    tempo=sp;
+    reactive=group ? true : false;
+    if (!enabled) {
+        if (is_backlight_enabled()) backlight_disable();
+        peak=0;
+    } else if (!is_backlight_enabled() || get_backlight_level()!=level) {
+        backlight_level(level);
+    }
+    eeconfig_update_user(SETTINGS_TAG | ((uint32_t)reactive<<11) | ((uint32_t)(reaction&7)<<8) | ((uint32_t)(tempo&15)<<4) | (uint32_t)(mode==3 ? 6 : mode));
+    restart_effect();
+    return 1;
+}
+
 void keyboard_post_init_user(void) {
     uint32_t saved=eeconfig_read_user();
     uint8_t m=saved&15, speed=(saved>>4)&15, r=(saved>>8)&7;
